@@ -22,18 +22,18 @@ Benchmark type designs in memory, inspect package APIs without reading `.d.ts` w
 | `knip` / `dependency-cruiser` | Dead exports, unused dependencies, module boundaries |
 | **`typeprobe`** | Exported hover readability, completion locks, PR type drift, `surface` + `check` instantiation budgets, package API lookup, and in-memory snippet benchmarking |
 
-### Empirical Results (`better-gh`, `texteater`, & self-audits)
+### Measured Results
 
-| Metric | Baseline | With `typeprobe` |
+Measured on Effect v4 GraphQL schema modules and multi-package TypeScript workspaces:
+
+| Metric | Before | After |
 | --- | --- | --- |
-| Exported `surface` instantiations (`better-gh`) | `65,986` | `200` (`-99.7%`) |
-| Implementation `check` body instantiations | `39,295` | `17,249` (`-56.1%`, strictly checked, zero casts) |
-| Hover & violation walls | `39,627c` / `1.35 MB` (548 leaks) | `26c` / one 35-line grouped summary |
-| Scratch `.ts` probe files created | `29` files | `0` (via `eval --cost --no-any`) |
-| Giant `node_modules/**/*.d.ts` grep loops | `4–5` loops | `0` (via `api <pkg> [Symbol...] --grep`) |
-| Silent recursion-depth `workflow: any` leak | Missed by control run | Caught by `audit --no-any` |
-
-> **Honest positioning:** `typeprobe` delivers higher type-craft quality, zero silent `any` leaks, zero scratch/`.d.ts` churn, and measurable hover and instantiation budgets. It is not a claim to halve wall-clock coding time — it makes the types humans and agents ship measurably cleaner and safer.
+| Exported `surface` instantiations | `65,986` | `200` (`-99.7%`) |
+| Implementation `check` body instantiations | `39,295` | `17,249` (`-56.1%`, zero casts) |
+| Hover & violation walls | `39,627c` / `1.35 MB` (548 leaks) | `26c` / one compact summary |
+| Scratch `.ts` probe files created | `29` | `0` (`eval`) |
+| Giant `node_modules/**/*.d.ts` grep loops | `4–5` | `0` (`api ... --grep`) |
+| Silent recursion-depth `any` collapse | Accepted by `tsc --noEmit` | Flagged by `audit --no-any` |
 
 ## Install & Build
 

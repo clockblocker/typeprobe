@@ -11,7 +11,7 @@ Benchmark type designs in memory, inspect package APIs without reading `.d.ts` w
 ### What `tsc --noEmit` misses
 
 - **Hover walls and unresolved wrappers**: exports that print as `Omit<User, "id">`, `User & { extra: number }`, `... 14 more ...`, or 40–66 KB recursive `Schema.Struct<...>` expansions.
-- **Silent `any` leaks & literal widening**: recursion-depth collapses (`workflow: any`) that compile cleanly, or `"open" | "closed"` silently widening to `string`.
+- **Silent `any` leaks & literal widening**: recursion-depth `any` collapses that compile cleanly, or `"open" | "closed"` silently widening to `string`.
 - **Broken editor autocomplete**: open literal unions written with `Exclude` tricks that typecheck while dropping literal suggestions at the cursor.
 - **Instantiation bombs**: exported types (`surface`) or hidden initializer bodies (`check`) that trigger tens of thousands of type instantiations per import.
 
@@ -42,18 +42,16 @@ Benchmark type designs in memory, inspect package APIs without reading `.d.ts` w
 
 ## Empirical Results
 
-Measured across controlled coding-agent runs on `better-gh` (Effect v4 GraphQL schemas), `texteater`, and `typeprobe` self-audits:
+Measured on Effect v4 GraphQL schema modules and multi-package TypeScript workspaces:
 
-| Metric | Baseline | With `typeprobe` | Impact |
-| --- | --- | --- | --- |
-| Exported `surface` instantiations (`better-gh`) | `65,986` | `200` | `-99.7%` |
-| Implementation `check` body instantiations | `39,295` | `17,249` | `-56.1%` (strictly checked, zero casts) |
-| Hover & violation walls | `39,627c` / `1.35 MB` (548 leaks) | `26c` / one 35-line summary | `-99.9%` hover length |
-| Scratch `.ts` probe files created | `29` files | `0` | Replaced by `typeprobe eval` |
-| Giant `node_modules/**/*.d.ts` grep loops | `4–5` loops | `0` | Replaced by `typeprobe api ... --grep` |
-| Silent recursion-depth `workflow: any` leak | Missed by control run | Caught by `audit --no-any` | Blocked before merge |
-
-> **Honest positioning:** `typeprobe` delivers higher type-craft quality, zero silent `any` leaks, zero scratch/`.d.ts` churn, and measurable hover and instantiation budgets. It is not a claim to halve wall-clock coding time — it makes the types humans and agents ship measurably cleaner and safer.
+| Metric | Before | After |
+| --- | --- | --- |
+| Exported `surface` instantiations | `65,986` | `200` (`-99.7%`) |
+| Implementation `check` body instantiations | `39,295` | `17,249` (`-56.1%`, zero casts) |
+| Printed hover length & violation walls | `39,627c` / `1.35 MB` (548 leaks) | `26c` / one compact summary |
+| Scratch `.ts` probe files created | `29` | `0` (`typeprobe eval`) |
+| Giant `node_modules/**/*.d.ts` grep loops | `4–5` | `0` (`typeprobe api ... --grep`) |
+| Silent recursion-depth `any` collapse | Accepted by `tsc --noEmit` | Flagged by `audit --no-any` |
 
 > **Why both `surface` and `check` matter:** An explicit boundary annotation collapses `surface` cost for every downstream importer, while `check` cost still catches runaway initializer bodies without letting anyone cheat with `as unknown as`.
 

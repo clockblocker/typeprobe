@@ -119,7 +119,7 @@ export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
 
 **Design before codegen:** Before rewriting a schema generator, pipe two candidate wrappers into `typeprobe eval --cost --no-any` to compare their `surface` and `check` instantiations in seconds without touching the repo.
 
-**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In the `better-gh` GraphQL schema study, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts in user schemas.
+**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. On an Effect v4 GraphQL schema module, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts in user schemas.
 
 ### 5. Stopping Rules
 

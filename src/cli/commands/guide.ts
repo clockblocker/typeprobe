@@ -17,10 +17,11 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 4. **Explore installed packages or local modules** (no grepping huge \`.d.ts\` files; own members by default):
    \`typeprobe api effect/Schema Codec Decoder Struct Struct.Fields -p tsconfig.json\`
    (also: \`--grep <re>\` filters listings OR members on targeted symbols like \`api typescript/unstable/async Checker --grep "Export|Alias"\`, \`--inherited\`, \`Codec.pipe --full\`, \`typeprobe api ./packages/pkg\`)
-5. **Type-check, inspect, or test cursor completions on a snippet inside the project's real \`tsconfig.json\` & \`node_modules\`** (supports \`--readable\`, \`--no-any\`, \`--cost\`):
-   - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval -p tsconfig.json\`
-   - Bash: \`typeprobe eval -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
-   - Open-union autocomplete check (zero fixture files): \`typeprobe eval --completions --contains OPEN,CLOSED <<< 'type S = "OPEN" | "CLOSED" | (string & {}); const s: S = "/*|*/";'\`
+5. **Type-check, inspect, or test cursor completions on a snippet inside the project's real \`tsconfig.json\` & \`node_modules\`** (supports \`--isolated\`, \`--readable\`, \`--no-any\`, \`--cost\`):
+   - Fast single-file prototyping (distributive conditionals, nested lookups, large unions): use \`typeprobe eval --isolated --timeout 15 -p tsconfig.json\` instead of scratch \`tsconfig.json\` + raw \`tsc\` — inherits \`compilerOptions\`/\`paths\`/\`customConditions\` without loading \`tsconfig.include\`, and hard-kills combinatorial hangs cleanly.
+   - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval --isolated -p tsconfig.json\`
+   - Bash: \`typeprobe eval --isolated -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
+   - Open-union autocomplete check (zero fixture files): \`typeprobe eval --isolated --completions --contains OPEN,CLOSED <<< 'type S = "OPEN" | "CLOSED" | (string & {}); const s: S = "/*|*/";'\`
 
 ## Type-Craft & Stopping Rules
 - Prefer \`interface extends\` over \`&\` intersections (cached nominally by TS, flat hovers).
@@ -35,7 +36,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 - \`await expectTypes(file, { types: [...], readable?, noAny?, maxInstantiations?, maxTypes?, project? })\`
 - \`await inferredType(file, target)\` | \`await inferredTypeInfo(file, target)\` | \`await inferredTypeCost(file, target | { names } | { targets })\` | \`await inferredCompletions(file, { line, text, cursor? })\` | \`await inferredTypeIssues(file, target)\`
 
-Shared flags: \`-p, --project <tsconfig>\` | \`-f, --format compact|json\` (JSON is never truncated).
+Shared flags: \`-p, --project <tsconfig>\` | \`-f, --format compact|json\` (JSON is never truncated) | \`--timeout <sec>\` (watchdog killing hung TS7 & TS6; default: \`20s\` eval/hover/api, \`60s\` audit/diff, \`0\` = unlimited).
 Sub-guides: \`typeprobe guide --testing\` | \`typeprobe guide --agents-md\`.
 `;
 

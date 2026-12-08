@@ -22,10 +22,14 @@ fs.mkdirSync(path.join(root, "dist"), { recursive: true });
 
 const outfile = path.join(root, "dist", `typeprobe${ext}`);
 const result = await Bun.build({
-	entrypoints: [path.join(root, "src", "bin.ts")],
+	entrypoints: [
+		path.join(root, "src", "bin.ts"),
+		path.join(root, "src", "core", "cost-ts6-worker.ts"),
+	],
 	compile: { outfile },
 	define: {
 		__TYPEPROBE_DEFAULT_TS_EXE__: JSON.stringify(fs.existsSync(defaultTs7Exe) ? defaultTs7Exe : ""),
+		__TYPEPROBE_TS6_WORKER__: JSON.stringify("./core/cost-ts6-worker.js"),
 	},
 	plugins: [
 		{

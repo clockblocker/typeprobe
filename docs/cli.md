@@ -4,17 +4,18 @@
 
 ## Shared Flags & Contracts
 
-Every command accepts two shared flags:
+Every command accepts three shared flags:
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-p, --project <path>` | nearest `tsconfig.json` | Explicit `tsconfig.json` path or directory containing one. |
 | `-f, --format <mode>` | `compact` | `compact` (token-efficient text for humans and agents) or `json` (`effect/Schema`-validated, never truncated). |
+| `--timeout <seconds>` | `20` (`eval`/`hover`/`api`), `60` (`audit`/`diff`) | Built-in watchdog that hard-kills hung TS7 child processes and TS6 cost workers on combinatorial/union explosions (`0` = unlimited). |
 
 ### Exit Codes & Errors
 
 - **`0`**: command succeeded and every requested gate passed.
-- **`1`**: a gate failed (`--readable`, `--no-any`, `--max-*`, `--fail-on-regressions`, missing `--contains` completion, or snippet diagnostics in `eval`) or an operational error occurred (`SymbolNotFoundError`, `FileNotFoundError`, `CompilerError`, etc.).
+- **`1`**: a gate failed (`--readable`, `--no-any`, `--max-*`, `--fail-on-regressions`, missing `--contains` completion, or snippet diagnostics in `eval`) or an operational error occurred (`TimeoutError`, `SymbolNotFoundError`, `FileNotFoundError`, `CompilerError`, etc.).
 - Operational errors go to `stderr` (structured JSON with `--format json`) with actionable hints and fuzzy symbol candidates scanned via TS7's lexer.
 - Every `--format json` payload includes a `compiler` block (`{ name, version, exePath, source }`) recording which TS7 binary answered the request.
 
@@ -207,6 +208,12 @@ EOF
 ```
 
 ```bash
+# Fast single-file repro against a huge monorepo package (inherits compilerOptions/paths without loading tsconfig.include)
+typeprobe eval --isolated --timeout 15 -p packages/app/tsconfig.json --cost --no-any <<'EOF'
+import type { Widget } from "@lib/types";
+export type Check = Widget["id"];
+EOF
+
 # A/B-benchmark two candidate type designs before editing source or codegen
 typeprobe eval -p tsconfig.json --cost --no-any <<'EOF'
 import * as S from "effect/Schema";
@@ -232,6 +239,7 @@ typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 | `[code]` | — | Inline TypeScript snippet, or `"-"` to read stdin (piped stdin is auto-detected when omitted). |
 | `--stdin` | `false` | Explicitly read the TypeScript snippet from stdin. |
 | `--file <path>` | — | Read the snippet from a file and evaluate it inside the target project's `tsconfig.json`. |
+| `--isolated` | `false` | Fast single-file project inheriting `-p tsconfig` `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without loading `tsconfig.include` files. Ideal with `--timeout 15` when prototyping distributive conditionals, nested lookups, or large unions. |
 | `--cost` | `false` | Measure per-symbol, `surface`, and `check` body instantiations via lazy TS6 checker. |
 | `--readable` | `false` | Gate: exit `1` if any inferred snippet type has readability issues. |
 | `--no-any` | `false` | Gate: exit `1` if any inferred snippet type leaks `any`. |
@@ -259,7 +267,7 @@ Put just those 3 lines into `AGENTS.md` so coding agents use `api`, `eval`, `aud
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --isolated --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
 - Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```

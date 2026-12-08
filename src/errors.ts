@@ -53,6 +53,13 @@ export class GitError extends Data.TaggedError("GitError")<{
 	readonly cause?: unknown;
 }> {}
 
+export class TimeoutError extends Data.TaggedError("TimeoutError")<{
+	readonly operation: string;
+	readonly timeoutSeconds: number;
+	readonly message: string;
+	readonly hint: string;
+}> {}
+
 export type TypeprobeError =
 	| FileNotFoundError
 	| TargetParseError
@@ -60,7 +67,8 @@ export type TypeprobeError =
 	| SymbolNotFoundError
 	| CompilerNotFoundError
 	| CompilerError
-	| GitError;
+	| GitError
+	| TimeoutError;
 
 const TYPEPROBE_ERROR_TAGS = new Set<string>([
 	"FileNotFoundError",
@@ -70,6 +78,7 @@ const TYPEPROBE_ERROR_TAGS = new Set<string>([
 	"CompilerNotFoundError",
 	"CompilerError",
 	"GitError",
+	"TimeoutError",
 ]);
 
 export const isTypeprobeError = (u: unknown): u is TypeprobeError =>
@@ -151,6 +160,16 @@ export const formatAgentError = (error: TypeprobeError): FormattedAgentError => 
 				error: error._tag,
 				message: error.message,
 				hint: error.hint,
+			};
+		case "TimeoutError":
+			return {
+				error: error._tag,
+				message: error.message,
+				hint: error.hint,
+				details: {
+					operation: error.operation,
+					timeoutSeconds: error.timeoutSeconds,
+				},
 			};
 	}
 };

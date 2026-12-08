@@ -1,5 +1,6 @@
 export { nearbyCandidates } from "./core/candidates.ts";
 export {
+	type CostMeasureOptions,
 	type CostPosition,
 	clearTs6CostCache,
 	measureTs6PositionCosts,
@@ -29,6 +30,7 @@ export {
 	renderAgentErrorText,
 	SymbolNotFoundError,
 	TargetParseError,
+	TimeoutError,
 	type TypeprobeError,
 } from "./errors.ts";
 export * from "./schema.ts";

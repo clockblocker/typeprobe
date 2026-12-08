@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { measureTs6PositionCosts } from "../core/cost-ts6.ts";
+import { TimeoutError } from "../errors.ts";
 
 const repoRoot = path.resolve(import.meta.dir, "..", "..");
 const binEntry = path.join(repoRoot, "src", "bin.ts");
@@ -37,6 +39,8 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(res.stdout).toContain("typeprobe hover");
 		expect(res.stdout).toContain("typeprobe api");
 		expect(res.stdout).toContain("typeprobe eval");
+		expect(res.stdout).toContain("--isolated");
+		expect(res.stdout).toContain("--timeout");
 		expect(res.stdout).toContain("Data.TaggedError");
 		expect(res.stdout).toContain("--completions");
 		expect(res.stdout).toContain("Type-Craft & Stopping Rules");
@@ -603,6 +607,159 @@ describe("typeprobe v5 Effect CLI", () => {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	}, 15_000);
+
+	test("eval --isolated inherits tsconfig paths & compilerOptions without loading tsconfig.include files", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-isolated-"));
+		try {
+			fs.mkdirSync(path.join(tmpDir, "src", "lib"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.base.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+						allowImportingTsExtensions: true,
+					},
+				}),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					extends: "./tsconfig.base.json",
+					compilerOptions: {
+						paths: {
+							"@lib/*": ["./src/lib/*"],
+						},
+					},
+					include: ["src/**/*.ts"],
+				}),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "lib", "widget.ts"),
+				'export type Status = "OPEN" | "CLOSED" | (string & {});\nexport interface Widget { readonly id: string; readonly status: Status; }\n',
+			);
+			// Unrelated broken/heavy file included in tsconfig.json — must NOT be loaded in --isolated mode
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "unrelated-broken.ts"),
+				"export const nope: number = 'broken';\nexport type BadGlobal = NonExistentSymbol;\n",
+			);
+
+			const res = runCli(
+				[
+					"eval",
+					"--isolated",
+					"--cost",
+					"--no-any",
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--format",
+					"json",
+				],
+				{
+					cwd: tmpDir,
+					stdin: 'import type { Widget } from "@lib/widget.ts";\nexport type WidgetId = Widget["id"];\n',
+				},
+			);
+			expect(res.exitCode).toBe(0);
+			const json = JSON.parse(res.stdout) as {
+				passed: boolean;
+				errorCount: number;
+				symbols: Array<{ name: string; signature: string }>;
+				surfaceCost?: { instantiations: number; types: number };
+				checkCost?: { instantiations: number; types: number };
+			};
+			expect(json.passed).toBe(true);
+			expect(json.errorCount).toBe(0);
+			expect(json.symbols.find((s) => s.name === "WidgetId")?.signature).toBe(
+				"type WidgetId = string",
+			);
+			expect(json.surfaceCost).toBeDefined();
+			expect(json.checkCost).toBeDefined();
+
+			// Also verify --isolated works with --completions
+			const compRes = runCli(
+				[
+					"eval",
+					"--isolated",
+					"--completions",
+					"--contains",
+					"OPEN,CLOSED",
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+				],
+				{
+					cwd: tmpDir,
+					stdin: 'import type { Status } from "@lib/widget.ts";\nconst s: Status = "/*|*/";\n',
+				},
+			);
+			expect(compRes.exitCode).toBe(0);
+			expect(compRes.stdout).toContain("contains: ok (OPEN, CLOSED)");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
+
+	test("--timeout kills hung combinatorial TS7 eval and TS6 Worker cleanly with TimeoutError", async () => {
+		const dRef = "$" + "{D}";
+		const aRef = "$" + "{A}";
+		const bRef = "$" + "{B}";
+		const bomb = [
+			'type D = "0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9";',
+			`type N3 = \`${dRef}${dRef}${dRef}\`;`,
+			`type Cross<A extends string, B extends string> = A extends any ? B extends any ? \`${aRef}:${bRef}\` : never : never;`,
+			"export type Boom = Cross<N3, N3>;",
+			"",
+		].join("\n");
+
+		// 1. CLI TS7 timeout kills child cleanly and exits 1 with structured TimeoutError JSON
+		const t0 = Date.now();
+		const res = runCli(["eval", "--isolated", "--timeout", "1", "--format", "json"], {
+			stdin: bomb,
+		});
+		const elapsed = Date.now() - t0;
+		expect(res.exitCode).toBe(1);
+		expect(elapsed).toBeLessThan(10_000);
+		const errJson = JSON.parse(res.stderr) as {
+			error: string;
+			details?: { timeoutSeconds: number };
+		};
+		expect(errJson.error).toBe("TimeoutError");
+		expect(errJson.details?.timeoutSeconds).toBe(1);
+
+		// 2. TS6 Worker timeout hard-kills synchronous checker loop and recovers on next call
+		const t1 = Date.now();
+		let caught: unknown;
+		try {
+			await measureTs6PositionCosts("__typeprobe_ts6_bomb__.ts", [{ line: 4, column: 13 }], {
+				isolated: true,
+				includeCombined: true,
+				includeCheck: true,
+				virtualFiles: { "__typeprobe_ts6_bomb__.ts": bomb },
+				timeoutMs: 600,
+				timeoutLabel: "ts6 timeout test",
+			});
+		} catch (err) {
+			caught = err;
+		}
+		expect(Date.now() - t1).toBeLessThan(5_000);
+		expect(caught).toBeInstanceOf(TimeoutError);
+
+		// Next TS6 Worker call succeeds cleanly on a fresh worker
+		const recovered = await measureTs6PositionCosts(
+			"__typeprobe_ts6_ok__.ts",
+			[{ line: 1, column: 14 }],
+			{
+				isolated: true,
+				includeCombined: true,
+				virtualFiles: { "__typeprobe_ts6_ok__.ts": "export const ok = 42 as const;\n" },
+				timeoutMs: 10_000,
+			},
+		);
+		expect(recovered.costs[0]!.types).toBeGreaterThan(0);
+	}, 20_000);
 
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";

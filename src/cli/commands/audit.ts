@@ -3,7 +3,12 @@ import { Argument, Command, Flag } from "effect/cli";
 import { renderAuditCompact } from "../../format/render.ts";
 import { AuditOutputSchema, encodeJson } from "../../schema.ts";
 import { type AuditSortMode, Typeprobe } from "../../services/Typeprobe.ts";
-import { emitStdout, readSharedConfig } from "../shared.ts";
+import {
+	DEFAULT_BATCH_TIMEOUT_SECONDS,
+	emitStdout,
+	readSharedConfig,
+	resolveTimeoutMs,
+} from "../shared.ts";
 
 export const auditCommand = Command.make(
 	"audit",
@@ -133,6 +138,7 @@ export const auditCommand = Command.make(
 				top,
 				sortUnions: config.sortUnions,
 				full: true,
+				timeoutMs: resolveTimeoutMs(shared.timeout, DEFAULT_BATCH_TIMEOUT_SECONDS),
 			});
 
 			if (shared.format === "json") {

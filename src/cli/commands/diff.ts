@@ -3,7 +3,12 @@ import { Argument, Command, Flag } from "effect/cli";
 import { renderDiffCompact } from "../../format/render.ts";
 import { DiffOutputSchema, encodeJson } from "../../schema.ts";
 import { Typeprobe } from "../../services/Typeprobe.ts";
-import { emitStdout, readSharedConfig } from "../shared.ts";
+import {
+	DEFAULT_BATCH_TIMEOUT_SECONDS,
+	emitStdout,
+	readSharedConfig,
+	resolveTimeoutMs,
+} from "../shared.ts";
 
 export const diffCommand = Command.make(
 	"diff",
@@ -44,6 +49,7 @@ export const diffCommand = Command.make(
 				failOnRegressions: config.failOnRegressions,
 				noAny: config.noAny,
 				allow: config.allow,
+				timeoutMs: resolveTimeoutMs(shared.timeout, DEFAULT_BATCH_TIMEOUT_SECONDS),
 			});
 
 			if (shared.format === "json") {

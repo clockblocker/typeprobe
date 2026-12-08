@@ -8,7 +8,12 @@ import {
 } from "../../format/render.ts";
 import { CompletionsOutputSchema, encodeJson, HoverOutputSchema } from "../../schema.ts";
 import { type CompletionCursor, Typeprobe } from "../../services/Typeprobe.ts";
-import { emitStdout, readSharedConfig } from "../shared.ts";
+import {
+	DEFAULT_FAST_TIMEOUT_SECONDS,
+	emitStdout,
+	readSharedConfig,
+	resolveTimeoutMs,
+} from "../shared.ts";
 
 function parseContainsFlags(raw: readonly string[]): string[] {
 	return raw
@@ -99,6 +104,7 @@ export const hoverCommand = Command.make(
 			const shared = yield* readSharedConfig;
 			const tp = yield* Typeprobe;
 
+			const timeoutMs = resolveTimeoutMs(shared.timeout, DEFAULT_FAST_TIMEOUT_SECONDS);
 			const expectedContains = parseContainsFlags(config.contains);
 			const wantsCompletions = config.completions || expectedContains.length > 0;
 			if (wantsCompletions) {
@@ -110,6 +116,7 @@ export const hoverCommand = Command.make(
 					project: shared.project,
 					cursor,
 					contains: expectedContains,
+					timeoutMs,
 				});
 				if (shared.format === "json") {
 					yield* emitStdout(encodeJson(CompletionsOutputSchema, output));
@@ -137,6 +144,7 @@ export const hoverCommand = Command.make(
 				readable: config.readable,
 				includeCost: config.cost,
 				includeMetrics: true,
+				timeoutMs,
 			});
 
 			if (shared.format === "json") {

@@ -2,6 +2,17 @@ import { Effect, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 import type { OutputFormat } from "../schema.ts";
 
+export const DEFAULT_FAST_TIMEOUT_SECONDS = 20;
+export const DEFAULT_BATCH_TIMEOUT_SECONDS = 60;
+
+export function resolveTimeoutMs(
+	overrideSeconds: number | undefined,
+	defaultSeconds: number,
+): number | undefined {
+	const sec = overrideSeconds ?? defaultSeconds;
+	return sec > 0 ? sec * 1000 : undefined;
+}
+
 export const sharedFlags = {
 	project: Flag.String("project").pipe(
 		Flag.withAlias("p"),
@@ -17,6 +28,12 @@ export const sharedFlags = {
 			"Output format: compact (agent-first text) or json (Effect Schema, untruncated).",
 		),
 	),
+	timeout: Flag.Int("timeout").pipe(
+		Flag.optional,
+		Flag.withDescription(
+			"Watchdog timeout in seconds (0 = unlimited; default: 20s for eval/hover/api, 60s for audit/diff).",
+		),
+	),
 };
 
 export const rootBase = Command.make("typeprobe").pipe(
@@ -29,6 +46,7 @@ export const rootBase = Command.make("typeprobe").pipe(
 export interface SharedConfig {
 	readonly project: string | undefined;
 	readonly format: OutputFormat;
+	readonly timeout: number | undefined;
 }
 
 export const readSharedConfig = Effect.gen(function* () {
@@ -36,6 +54,7 @@ export const readSharedConfig = Effect.gen(function* () {
 	return {
 		project: Option.getOrUndefined(raw.project),
 		format: raw.format as OutputFormat,
+		timeout: Option.getOrUndefined(raw.timeout),
 	} satisfies SharedConfig;
 });
 

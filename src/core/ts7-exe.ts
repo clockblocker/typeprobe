@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CompilerError, CompilerNotFoundError } from "../errors.ts";
+import { CompilerError, CompilerNotFoundError, TimeoutError } from "../errors.ts";
 import type { CompilerInfo, ProjectCost } from "../schema.ts";
 
 const execFileAsync = promisify(execFile);
@@ -238,7 +238,12 @@ export function resolveTs7Executable(searchDir: string): CompilerInfo {
  */
 export async function runTs7ExtendedDiagnostics(
 	compiler: CompilerInfo,
-	target: { readonly project?: string; readonly file?: string; readonly cwd: string },
+	target: {
+		readonly project?: string;
+		readonly file?: string;
+		readonly cwd: string;
+		readonly timeoutMs?: number;
+	},
 ): Promise<ProjectCost> {
 	const args = ["--noEmit", "--extendedDiagnostics", "--checkers", "1"];
 	if (target.project) {
@@ -262,12 +267,34 @@ export async function runTs7ExtendedDiagnostics(
 		const result = await execFileAsync(compiler.exePath, args, {
 			cwd: target.cwd,
 			maxBuffer: 16 * 1024 * 1024,
+			...(target.timeoutMs && target.timeoutMs > 0
+				? { timeout: target.timeoutMs, killSignal: "SIGKILL" as const }
+				: {}),
 		});
 		stdout = result.stdout;
 		stderr = result.stderr;
 	} catch (err: unknown) {
 		// Type errors cause exit code 1 or 2 while still printing extendedDiagnostics to stdout!
-		const e = err as { stdout?: string; stderr?: string; message?: string };
+		const e = err as {
+			stdout?: string;
+			stderr?: string;
+			message?: string;
+			killed?: boolean;
+			signal?: string | null;
+		};
+		if (
+			target.timeoutMs &&
+			target.timeoutMs > 0 &&
+			(e.killed || e.signal === "SIGKILL" || e.signal === "SIGTERM")
+		) {
+			const sec = Math.max(0.1, Math.round((target.timeoutMs / 1000) * 10) / 10);
+			throw new TimeoutError({
+				operation: "TS7 --extendedDiagnostics",
+				timeoutSeconds: sec,
+				message: `Type-check timed out after ${sec}s during --project-cost — likely combinatorial/union explosion in project types.`,
+				hint: "Simplify hot types or pass --timeout <seconds> (0 for unlimited).",
+			});
+		}
 		stdout = e.stdout ?? "";
 		stderr = e.stderr ?? "";
 		if (!stdout.includes("Instantiations:")) {

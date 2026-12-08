@@ -10,7 +10,12 @@ import {
 } from "../../format/render.ts";
 import { CompletionsOutputSchema, EvalOutputSchema, encodeJson } from "../../schema.ts";
 import { Typeprobe } from "../../services/Typeprobe.ts";
-import { emitStdout, readSharedConfig } from "../shared.ts";
+import {
+	DEFAULT_FAST_TIMEOUT_SECONDS,
+	emitStdout,
+	readSharedConfig,
+	resolveTimeoutMs,
+} from "../shared.ts";
 
 function parseContainsFlags(raw: readonly string[]): string[] {
 	return raw
@@ -51,6 +56,12 @@ export const evalCommand = Command.make(
 			Flag.optional,
 			Flag.withDescription(
 				"Read snippet from a file and evaluate it inside the target project's tsconfig.json & node_modules.",
+			),
+		),
+		isolated: Flag.Boolean("isolated").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription(
+				"Fast single-file project inheriting -p tsconfig compilerOptions & node_modules without loading tsconfig.include files.",
 			),
 		),
 		full: Flag.Boolean("full").pipe(
@@ -149,6 +160,7 @@ export const evalCommand = Command.make(
 				});
 			}
 
+			const timeoutMs = resolveTimeoutMs(shared.timeout, DEFAULT_FAST_TIMEOUT_SECONDS);
 			const expectedContains = parseContainsFlags(config.contains);
 			const wantsCompletions =
 				config.completions || expectedContains.length > 0 || snippet.includes("/*|*/");
@@ -162,6 +174,8 @@ export const evalCommand = Command.make(
 					line: cursor?.line,
 					column: cursor?.column,
 					contains: expectedContains,
+					isolated: config.isolated,
+					timeoutMs,
 				});
 				if (shared.format === "json") {
 					yield* emitStdout(encodeJson(CompletionsOutputSchema, output));
@@ -188,6 +202,8 @@ export const evalCommand = Command.make(
 				noAny: config.noAny,
 				includeCost: config.cost,
 				sortUnions: config.sortUnions,
+				isolated: config.isolated,
+				timeoutMs,
 			});
 
 			if (shared.format === "json") {

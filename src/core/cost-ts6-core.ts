@@ -1,0 +1,543 @@
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import type * as TS6 from "typescript6";
+import { CompilerError } from "../errors.ts";
+import type { TypeCost } from "../schema.ts";
+
+/**
+ * Core TypeScript 6 deterministic fresh-checker instantiation counter.
+ * Shared by in-process `typeprobe/testing` calls and the interruptible
+ * `cost-ts6-worker.ts` Worker used when a `--timeout` watchdog is active.
+ */
+
+export interface CostPosition {
+	readonly line: number;
+	readonly column: number;
+	/** Optional defining file when measuring re-exported barrel symbols in the same TS6 program. */
+	readonly file?: string;
+}
+
+export interface CostMeasureCoreOptions {
+	readonly cwd?: string;
+	readonly project?: string;
+	readonly includeCombined?: boolean;
+	readonly includeCheck?: boolean;
+	readonly virtualFiles?: Readonly<Record<string, string>>;
+	readonly isolated?: boolean;
+}
+
+export interface CostMeasureResult {
+	readonly costs: TypeCost[];
+	readonly combined?: TypeCost;
+	readonly checkCost?: TypeCost;
+}
+
+type Ts6Module = typeof TS6;
+type CountingChecker = TS6.TypeChecker &
+	Pick<TS6.Program, "getInstantiationCount" | "getTypeCount"> & {
+		readonly getDiagnostics?: (sourceFile?: TS6.SourceFile) => readonly TS6.Diagnostic[];
+	};
+type CreateTypeChecker = (host: TS6.Program) => CountingChecker;
+
+const VIRTUAL_LIB_DIR = "/__typeprobe_ts6_lib__";
+
+let ts6Promise: Promise<Ts6Module> | undefined;
+let embeddedLibsCache: Map<string, string> | null | undefined;
+let diskLibDirCache: string | null | undefined;
+
+async function loadTs6(): Promise<Ts6Module> {
+	if (!ts6Promise) {
+		ts6Promise = import("typescript6").then((mod) => {
+			const m = mod as Ts6Module & { default?: Ts6Module };
+			return typeof m.createProgram === "function" ? m : (m.default ?? m);
+		});
+	}
+	return ts6Promise;
+}
+
+async function getEmbeddedLibs(): Promise<Map<string, string> | null> {
+	if (embeddedLibsCache !== undefined) return embeddedLibsCache;
+	const { EMBEDDED_TS6_LIBS_GZ_BASE64 } = await import("./ts6-libs.ts");
+	if (!EMBEDDED_TS6_LIBS_GZ_BASE64) {
+		embeddedLibsCache = null;
+		return null;
+	}
+	const gz = Buffer.from(EMBEDDED_TS6_LIBS_GZ_BASE64, "base64");
+	const json = Buffer.from(Bun.gunzipSync(gz)).toString("utf8");
+	const parsed = JSON.parse(json) as Record<string, string>;
+	embeddedLibsCache = new Map(Object.entries(parsed));
+	return embeddedLibsCache;
+}
+
+function getDiskLibDir(): string | null {
+	if (diskLibDirCache !== undefined) return diskLibDirCache;
+	try {
+		if (!import.meta.url.includes("/$bunfs") && !import.meta.url.includes("/~BUN/")) {
+			const req = createRequire(import.meta.url);
+			const pkg = req.resolve("typescript6/package.json");
+			const libDir = path.join(path.dirname(pkg), "lib");
+			if (fs.existsSync(path.join(libDir, "lib.d.ts"))) {
+				diskLibDirCache = libDir;
+				return diskLibDirCache;
+			}
+		}
+	} catch {
+		// Fall back to embedded libs
+	}
+	diskLibDirCache = null;
+	return null;
+}
+
+interface CachedProgram {
+	readonly program: TS6.Program;
+	readonly files: Map<string, string>;
+	readonly costs: WeakMap<TS6.Node, TypeCost>;
+}
+
+const programCache = new Map<string, CachedProgram>();
+const MAX_CACHED_PROGRAMS = 8;
+
+function fileStatSig(filePath: string): string | undefined {
+	try {
+		const s = fs.statSync(filePath);
+		return `${s.mtimeMs}:${s.size}`;
+	} catch {
+		return undefined;
+	}
+}
+
+function isCacheFresh(entry: CachedProgram): boolean {
+	for (const [file, sig] of entry.files) {
+		if (fileStatSig(file) !== sig) return false;
+	}
+	return true;
+}
+
+function createLibAwareHost(
+	ts: Ts6Module,
+	options: TS6.CompilerOptions,
+	embeddedLibs: Map<string, string> | null,
+	diskLibDir: string | null,
+	virtualFiles?: ReadonlyMap<string, string>,
+): TS6.CompilerHost {
+	const host = ts.createCompilerHost(options);
+	const origFileExists = host.fileExists.bind(host);
+	const origReadFile = host.readFile.bind(host);
+	const origGetSourceFile = host.getSourceFile.bind(host);
+
+	const resolveVirtual = (fileName: string): string | undefined => {
+		if (!virtualFiles || virtualFiles.size === 0) return undefined;
+		const key = path.resolve(fileName).replace(/\\/g, "/");
+		const norm = process.platform === "win32" ? key.toLowerCase() : key;
+		return virtualFiles.get(norm);
+	};
+
+	const resolveLibContent = (fileName: string): string | undefined => {
+		const normalized = fileName.replace(/\\/g, "/");
+		const base = path.posix.basename(normalized);
+		if (!/^lib(\..+)?\.d\.ts$/i.test(base)) return undefined;
+		if (
+			normalized.startsWith(`${VIRTUAL_LIB_DIR}/`) ||
+			normalized.includes("/$bunfs/") ||
+			normalized.includes("/~BUN/") ||
+			!origFileExists(fileName)
+		) {
+			if (diskLibDir) {
+				const diskFile = path.join(diskLibDir, base);
+				if (fs.existsSync(diskFile)) return fs.readFileSync(diskFile, "utf8");
+			}
+			return embeddedLibs?.get(base);
+		}
+		return undefined;
+	};
+
+	const origDefaultLibPath = host.getDefaultLibFileName.bind(host);
+	host.getDefaultLibLocation = () => diskLibDir ?? VIRTUAL_LIB_DIR;
+	host.getDefaultLibFileName = (opts) => {
+		const base = path.basename(origDefaultLibPath(opts));
+		return diskLibDir ? path.join(diskLibDir, base) : `${VIRTUAL_LIB_DIR}/${base}`;
+	};
+	host.fileExists = (fileName) => {
+		if (resolveVirtual(fileName) !== undefined) return true;
+		if (resolveLibContent(fileName) !== undefined) return true;
+		return origFileExists(fileName);
+	};
+	host.readFile = (fileName) => {
+		const vText = resolveVirtual(fileName);
+		if (vText !== undefined) return vText;
+		const libText = resolveLibContent(fileName);
+		if (libText !== undefined) return libText;
+		return origReadFile(fileName);
+	};
+	host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNew) => {
+		const vText = resolveVirtual(fileName);
+		if (vText !== undefined) {
+			return ts.createSourceFile(fileName, vText, languageVersionOrOptions, true);
+		}
+		const libText = resolveLibContent(fileName);
+		if (libText !== undefined) {
+			return ts.createSourceFile(fileName, libText, languageVersionOrOptions, true);
+		}
+		return origGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNew);
+	};
+	return host;
+}
+
+function getCachedProgram(
+	ts: Ts6Module,
+	cwd: string,
+	entryFileAbs: string,
+	project: string | undefined,
+	embeddedLibs: Map<string, string> | null,
+	diskLibDir: string | null,
+	virtualFiles?: ReadonlyMap<string, string>,
+	isolated?: boolean,
+): CachedProgram {
+	const fileDir = path.dirname(entryFileAbs);
+	let tsconfigPath = project
+		? path.resolve(cwd, project)
+		: (ts.findConfigFile(fileDir, ts.sys.fileExists, "tsconfig.json") ?? undefined);
+	if (tsconfigPath && fs.existsSync(tsconfigPath) && fs.statSync(tsconfigPath).isDirectory()) {
+		tsconfigPath = path.join(tsconfigPath, "tsconfig.json");
+	}
+	const hasVirtual = Boolean(virtualFiles && virtualFiles.size > 0);
+	const key = `${tsconfigPath ?? ""}\0${entryFileAbs}\0${isolated ? "iso" : "full"}`;
+
+	const existing = hasVirtual ? undefined : programCache.get(key);
+	if (existing && isCacheFresh(existing)) {
+		programCache.delete(key);
+		programCache.set(key, existing);
+		return existing;
+	}
+
+	let rootNames: string[];
+	let options: TS6.CompilerOptions;
+	if (!tsconfigPath || !fs.existsSync(tsconfigPath)) {
+		options = {
+			target: ts.ScriptTarget.ES2024,
+			module: ts.ModuleKind.ESNext,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			strict: true,
+			allowJs: true,
+			skipLibCheck: true,
+			noEmit: true,
+		};
+		rootNames = [entryFileAbs];
+	} else {
+		const cfg = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+		if (cfg.error) {
+			throw new CompilerError({
+				message: `TS6 cost counter failed reading ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(cfg.error.messageText, "\n")}`,
+				hint: "Verify the tsconfig.json is valid JSON.",
+			});
+		}
+		const baseConfig = (cfg.config ?? {}) as Record<string, unknown>;
+		const effectiveConfig = isolated
+			? {
+					...baseConfig,
+					compilerOptions: {
+						...((baseConfig.compilerOptions as Record<string, unknown> | undefined) ??
+							{}),
+						noEmit: true,
+						composite: false,
+						incremental: false,
+						skipLibCheck: true,
+					},
+					files: [path.basename(entryFileAbs)],
+					include: [],
+					exclude: [],
+				}
+			: baseConfig;
+		const parsed = ts.parseJsonConfigFileContent(
+			effectiveConfig,
+			ts.sys,
+			path.dirname(tsconfigPath),
+		);
+		options = { ...parsed.options, skipLibCheck: true, noEmit: true };
+		if (isolated) {
+			rootNames = [entryFileAbs];
+		} else {
+			const normEntry = entryFileAbs.replace(/\\/g, "/").toLowerCase();
+			const hasEntry = parsed.fileNames.some(
+				(f) => f.replace(/\\/g, "/").toLowerCase() === normEntry,
+			);
+			rootNames = hasEntry ? parsed.fileNames : [...parsed.fileNames, entryFileAbs];
+		}
+	}
+
+	const host = createLibAwareHost(ts, options, embeddedLibs, diskLibDir, virtualFiles);
+	const program = ts.createProgram({
+		rootNames,
+		options,
+		host,
+		oldProgram: existing?.program,
+	});
+	program.getTypeChecker();
+
+	const files = new Map<string, string>();
+	for (const sf of program.getSourceFiles()) {
+		if (!sf.fileName.startsWith(VIRTUAL_LIB_DIR)) {
+			const sig = fileStatSig(sf.fileName);
+			if (sig) files.set(sf.fileName, sig);
+		}
+	}
+	if (tsconfigPath) {
+		const sig = fileStatSig(tsconfigPath);
+		if (sig) files.set(tsconfigPath, sig);
+	}
+
+	const entry: CachedProgram = { program, files, costs: new WeakMap() };
+	if (!hasVirtual) {
+		programCache.set(key, entry);
+		if (programCache.size > MAX_CACHED_PROGRAMS) {
+			const oldest = programCache.keys().next().value;
+			if (oldest) programCache.delete(oldest);
+		}
+	}
+	return entry;
+}
+
+function createFreshChecker(
+	ts: Ts6Module,
+	program: TS6.Program,
+	embeddedLibs: Map<string, string> | null,
+	diskLibDir: string | null,
+): CountingChecker {
+	const exported = ts as unknown as { createTypeChecker?: CreateTypeChecker };
+	if (typeof exported.createTypeChecker === "function") {
+		return exported.createTypeChecker(program);
+	}
+	const options = program.getCompilerOptions();
+	const host = createLibAwareHost(ts, options, embeddedLibs, diskLibDir);
+	const origGet = host.getSourceFile.bind(host);
+	host.getSourceFile = (fileName, ...rest) =>
+		program.getSourceFile(fileName) ?? origGet(fileName, ...rest);
+	const fresh = ts.createProgram({
+		rootNames: program.getRootFileNames(),
+		options,
+		host,
+		oldProgram: program,
+		projectReferences: program.getProjectReferences(),
+	});
+	return fresh.getTypeChecker() as CountingChecker;
+}
+
+function findTs6NodeAt(
+	ts: Ts6Module,
+	sourceFile: TS6.SourceFile,
+	line: number,
+	column: number,
+): TS6.Node | undefined {
+	const pos = sourceFile.getPositionOfLineAndCharacter(line - 1, column - 1);
+	let innermost: TS6.Node | undefined;
+	const visit = (node: TS6.Node): void => {
+		if (pos < node.getStart(sourceFile) || pos >= node.getEnd()) return;
+		innermost = node;
+		ts.forEachChild(node, visit);
+	};
+	visit(sourceFile);
+	if (!innermost) return undefined;
+
+	for (let cur: TS6.Node | undefined = innermost; cur && cur !== sourceFile; cur = cur.parent) {
+		if (
+			ts.isVariableDeclaration(cur) ||
+			ts.isFunctionDeclaration(cur) ||
+			ts.isMethodDeclaration(cur) ||
+			ts.isMethodSignature(cur) ||
+			ts.isPropertyDeclaration(cur) ||
+			ts.isPropertySignature(cur) ||
+			ts.isPropertyAssignment(cur) ||
+			ts.isParameter(cur) ||
+			ts.isTypeAliasDeclaration(cur) ||
+			ts.isInterfaceDeclaration(cur) ||
+			ts.isClassDeclaration(cur) ||
+			ts.isEnumDeclaration(cur)
+		) {
+			const name = (cur as { name?: TS6.Node }).name;
+			if (name && pos >= name.getStart(sourceFile) && pos < name.getEnd()) {
+				return cur;
+			}
+		}
+		if (ts.isCallExpression(cur)) {
+			const expr = ts.isPropertyAccessExpression(cur.expression)
+				? cur.expression.name
+				: cur.expression;
+			if (pos >= expr.getStart(sourceFile) && pos < expr.getEnd()) {
+				return cur;
+			}
+		}
+	}
+	return innermost;
+}
+
+function forceEvaluateNodeType(ts: Ts6Module, checker: CountingChecker, node: TS6.Node): void {
+	const flags = ts.TypeFormatFlags.NoTruncation;
+	if (ts.isCallExpression(node)) {
+		const sig = checker.getResolvedSignature(node);
+		if (sig) {
+			checker.signatureToString(sig, node, flags);
+			checker.typeToString(checker.getReturnTypeOfSignature(sig), node, flags);
+			return;
+		}
+	}
+	if (
+		ts.isFunctionDeclaration(node) ||
+		ts.isMethodDeclaration(node) ||
+		ts.isMethodSignature(node)
+	) {
+		const sig = checker.getSignatureFromDeclaration(node);
+		if (sig) {
+			checker.signatureToString(sig, node, flags);
+			checker.typeToString(checker.getReturnTypeOfSignature(sig), node, flags);
+			return;
+		}
+	}
+	if (ts.isTypeAliasDeclaration(node)) {
+		const sym = checker.getSymbolAtLocation(node.name);
+		const type = sym ? checker.getDeclaredTypeOfSymbol(sym) : checker.getTypeAtLocation(node);
+		checker.typeToString(type, node, flags | ts.TypeFormatFlags.InTypeAlias);
+		return;
+	}
+	if (ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node)) {
+		const name = node.name;
+		const sym = name ? checker.getSymbolAtLocation(name) : undefined;
+		const type = sym ? checker.getDeclaredTypeOfSymbol(sym) : checker.getTypeAtLocation(node);
+		checker.typeToString(type, node, flags);
+		for (const prop of checker.getPropertiesOfType(type)) {
+			const propType = checker.getTypeOfSymbolAtLocation(prop, node);
+			checker.typeToString(propType, node, flags);
+		}
+		return;
+	}
+	const type = checker.getTypeAtLocation(node);
+	checker.typeToString(type, node, flags);
+}
+
+export async function measureTs6PositionCostsDirect(
+	file: string,
+	positions: readonly CostPosition[],
+	options?: CostMeasureCoreOptions,
+): Promise<CostMeasureResult> {
+	const ts = await loadTs6();
+	const embeddedLibs = await getEmbeddedLibs();
+	const diskLibDir = getDiskLibDir();
+	const cwd = options?.cwd ?? process.cwd();
+	const entryFileAbs = path.resolve(cwd, file);
+	const virtualMap = options?.virtualFiles
+		? new Map(
+				Object.entries(options.virtualFiles).map(([k, v]) => {
+					const abs = path.resolve(k).replace(/\\/g, "/");
+					return [process.platform === "win32" ? abs.toLowerCase() : abs, v] as const;
+				}),
+			)
+		: undefined;
+	const cached = getCachedProgram(
+		ts,
+		cwd,
+		entryFileAbs,
+		options?.project,
+		embeddedLibs,
+		diskLibDir,
+		virtualMap,
+		options?.isolated,
+	);
+	const sourceFile = cached.program.getSourceFile(entryFileAbs);
+	if (!sourceFile) {
+		throw new CompilerError({
+			message: `TS6 cost counter could not load source file: ${entryFileAbs}`,
+			hint: "Check that the file exists and is included in the tsconfig.",
+		});
+	}
+
+	const compilerLabel = `typescript ${ts.version}`;
+	const resolvePosSourceFile = (posFile?: string): TS6.SourceFile | undefined => {
+		if (!posFile) return sourceFile;
+		const abs = path.resolve(cwd, posFile);
+		const direct = cached.program.getSourceFile(abs);
+		if (direct) return direct;
+		const norm = abs.replace(/\\/g, "/").toLowerCase();
+		return cached.program
+			.getSourceFiles()
+			.find((sf) => path.resolve(sf.fileName).replace(/\\/g, "/").toLowerCase() === norm);
+	};
+
+	const resolvedSourceFiles: Array<TS6.SourceFile | undefined> = positions.map((p) =>
+		resolvePosSourceFile(p.file),
+	);
+	const nodes = positions.map((p, i) => {
+		const sf = resolvedSourceFiles[i];
+		return sf ? findTs6NodeAt(ts, sf, p.line, p.column) : undefined;
+	});
+
+	const costs: TypeCost[] = nodes.map((node) => {
+		if (!node) return { instantiations: 0, types: 0, compiler: compilerLabel };
+		const hit = cached.costs.get(node);
+		if (hit) return { ...hit };
+
+		const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
+		const startInst = checker.getInstantiationCount();
+		const startTypes = checker.getTypeCount();
+		forceEvaluateNodeType(ts, checker, node);
+		const measured: TypeCost = {
+			instantiations: checker.getInstantiationCount() - startInst,
+			types: checker.getTypeCount() - startTypes,
+			compiler: compilerLabel,
+		};
+		cached.costs.set(node, measured);
+		return { ...measured };
+	});
+
+	let combined: TypeCost | undefined;
+	if (options?.includeCombined) {
+		const uniqueNodes = [...new Set(nodes.filter((n): n is TS6.Node => n !== undefined))].sort(
+			(a, b) => a.pos - b.pos || a.end - b.end || a.kind - b.kind,
+		);
+		const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
+		const startInst = checker.getInstantiationCount();
+		const startTypes = checker.getTypeCount();
+		for (const node of uniqueNodes) {
+			forceEvaluateNodeType(ts, checker, node);
+		}
+		combined = {
+			instantiations: checker.getInstantiationCount() - startInst,
+			types: checker.getTypeCount() - startTypes,
+			compiler: compilerLabel,
+		};
+	}
+
+	let checkCost: TypeCost | undefined;
+	if (options?.includeCheck) {
+		const checkFiles = [
+			...new Set([
+				sourceFile,
+				...resolvedSourceFiles.filter((sf): sf is TS6.SourceFile => sf !== undefined),
+			]),
+		];
+		const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
+		const startInst = checker.getInstantiationCount();
+		const startTypes = checker.getTypeCount();
+		for (const sf of checkFiles) {
+			if (typeof checker.getDiagnostics === "function") {
+				checker.getDiagnostics(sf);
+			} else {
+				cached.program.getSemanticDiagnostics(sf);
+			}
+		}
+		checkCost = {
+			instantiations: checker.getInstantiationCount() - startInst,
+			types: checker.getTypeCount() - startTypes,
+			compiler: compilerLabel,
+		};
+	}
+
+	return {
+		costs,
+		...(combined ? { combined } : {}),
+		...(checkCost ? { checkCost } : {}),
+	};
+}
+
+export function clearDirectTs6CostCache(): void {
+	programCache.clear();
+}

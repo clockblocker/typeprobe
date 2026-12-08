@@ -3,7 +3,12 @@ import { Argument, Command, Flag } from "effect/cli";
 import { renderApiCompact } from "../../format/render.ts";
 import { ApiOutputSchema, encodeJson } from "../../schema.ts";
 import { Typeprobe } from "../../services/Typeprobe.ts";
-import { emitStdout, readSharedConfig } from "../shared.ts";
+import {
+	DEFAULT_FAST_TIMEOUT_SECONDS,
+	emitStdout,
+	readSharedConfig,
+	resolveTimeoutMs,
+} from "../shared.ts";
 
 export const apiCommand = Command.make(
 	"api",
@@ -62,6 +67,7 @@ export const apiCommand = Command.make(
 				inherited: config.inherited,
 				includeDocs: config.docs,
 				project: shared.project,
+				timeoutMs: resolveTimeoutMs(shared.timeout, DEFAULT_FAST_TIMEOUT_SECONDS),
 			});
 
 			if (shared.format === "json") {

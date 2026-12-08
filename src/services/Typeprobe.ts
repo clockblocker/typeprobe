@@ -1968,11 +1968,49 @@ export function makeTypeprobeService(): {
 		// Discover changed TypeScript files between baseRef and working tree
 		const isTsSource = (rel: string) => /\.[cm]?tsx?$/i.test(rel) && !DTS_EXT_RE.test(rel);
 
+		const prefetchedBaseContent = new Map<string, string | null>();
 		let relFiles: string[];
 		if (options.files?.length) {
-			relFiles = options.files
-				.map((f) => path.relative(repoRoot, path.resolve(cwd, f)).replace(/\\/g, "/"))
-				.filter(isTsSource);
+			const requested = options.files.map((raw) => {
+				const abs = path.resolve(cwd, raw);
+				const rel = path.relative(repoRoot, abs).replace(/\\/g, "/");
+				return { raw, abs, rel };
+			});
+			const missingFiles: string[] = [];
+			const validRelFiles: string[] = [];
+			const seenRel = new Set<string>();
+			for (const entry of requested) {
+				const existsInWork = fs.existsSync(entry.abs) && fs.statSync(entry.abs).isFile();
+				const insideRepo = !entry.rel.startsWith("..") && !path.isAbsolute(entry.rel);
+				let baseContent: string | null = null;
+				if (insideRepo) {
+					try {
+						baseContent = await runGit(repoRoot, ["show", `${baseRef}:${entry.rel}`]);
+					} catch {
+						baseContent = null;
+					}
+				}
+				if (!existsInWork && baseContent === null) {
+					missingFiles.push(entry.raw);
+					continue;
+				}
+				if (isTsSource(entry.rel) && !seenRel.has(entry.rel)) {
+					seenRel.add(entry.rel);
+					validRelFiles.push(entry.rel);
+					prefetchedBaseContent.set(normPathKey(entry.abs), baseContent);
+				}
+			}
+			if (missingFiles.length > 0) {
+				throw new FileNotFoundError({
+					file: missingFiles[0]!,
+					message:
+						missingFiles.length === 1
+							? `File not found in working tree or ${baseRef}: ${missingFiles[0]}`
+							: `${missingFiles.length} files not found in working tree or ${baseRef}: ${missingFiles.join(", ")}`,
+					hint: "Verify paths passed to --files (use repeatable --files a.ts --files b.ts or comma-separated --files a.ts,b.ts).",
+				});
+			}
+			relFiles = validRelFiles;
 		} else {
 			const diffOut = await runGit(repoRoot, ["diff", "--name-only", baseRef]);
 			const tracked = diffOut
@@ -2011,7 +2049,7 @@ export function makeTypeprobeService(): {
 			...(options.allow?.length ? { allow: options.allow } : {}),
 		};
 
-		// Collect base contents via `git show <baseRef>:<rel>`
+		// Collect base contents via `git show <baseRef>:<rel>` (reusing prefetched explicit --files)
 		const baseOverrides = new Map<string, string | null>();
 		const baseExistingAbs: string[] = [];
 		const workExistingAbs: string[] = [];
@@ -2021,6 +2059,12 @@ export function makeTypeprobeService(): {
 			const normKey = normPathKey(abs);
 			if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
 				workExistingAbs.push(abs);
+			}
+			if (prefetchedBaseContent.has(normKey)) {
+				const content = prefetchedBaseContent.get(normKey) ?? null;
+				baseOverrides.set(normKey, content);
+				if (content !== null) baseExistingAbs.push(abs);
+				continue;
 			}
 			try {
 				const content = await runGit(repoRoot, ["show", `${baseRef}:${rel}`]);

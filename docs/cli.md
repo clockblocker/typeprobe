@@ -78,7 +78,7 @@ Computes a semantic diff of exported type surfaces (including barrel re-exports 
 ```bash
 typeprobe diff HEAD --fail-on-regressions
 typeprobe diff origin/main --fail-on-regressions --full
-typeprobe diff HEAD~1 --files src/api.ts --files src/schema.ts --format json
+typeprobe diff HEAD~1 --files src/api.ts,src/schema.ts --format json
 ```
 
 ### Flags
@@ -86,7 +86,7 @@ typeprobe diff HEAD~1 --files src/api.ts --files src/schema.ts --format json
 | Flag | Default | Description |
 | --- | --- | --- |
 | `[base-ref]` | `HEAD` | Git ref to compare the working tree against. |
-| `--files <path>` | all changed `.ts`/`.tsx` | Repeatable filter limiting which changed modules are diffed. |
+| `--files <path>` | all changed `.ts`/`.tsx` | Filter diff to specific file path(s) — repeatable (`--files a.ts --files b.ts`) or comma-separated (`--files a.ts,b.ts`). Fails with `FileNotFoundError` if any path exists in neither the working tree nor `base-ref`. |
 | `--fail-on-regressions` | `false` | Exit `1` if any added or modified export introduces new readability issues or new `any` leaks. |
 | `--allow <fragment>` | `[]` | Repeatable exact printed fragment to ignore in readability checks. |
 | `--full` | `false` | Print full untruncated before/after signatures in compact output (sets `--max-chars 0` unless `--max-chars` is specified). |

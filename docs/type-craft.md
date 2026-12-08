@@ -125,7 +125,7 @@ export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
 
 **Problem:** Chasing `0`-instantiation toy scores on `eval --cost` can tempt you into widening public generic constraints with sentinel types (`unique symbol`, e.g. `L extends Language | All = All`) or layering conditional dispatch branches (`[L] extends [All] ? ... : ...`). Those patterns pass isolated concrete checks while breaking TypeScript's covariant and lazy assignability shortcuts for downstream generic callers (`<L extends SubUnion>`), triggering `TS2590` (*Expression produces a union type that is too complex to represent*) or type-checker hangs in real codebases.
 
-**Pattern:** Keep public generic constraints clean (`L extends Language = Language`), verify every candidate against a real downstream generic call site with `typeprobe eval -p tsconfig.json`, and if you hit `TS2590` or a timeout, simplify the underlying type representation rather than stacking conditional workarounds:
+**Pattern:** Keep public generic constraints clean (`L extends Language = Language`), verify every candidate against a real downstream generic call site with `typeprobe eval -p tsconfig.json` (and for generic helper functions returning `T & ...` or `Omit<S, ...>`, verify a concrete call site with `typeprobe eval --readable` so callers see flat hovers), and if you hit `TS2590` or a timeout, simplify the underlying type representation rather than stacking conditional workarounds:
 
 ```ts
 // Avoid: sentinel constraint + conditional dispatch breaks generic assignability shortcuts

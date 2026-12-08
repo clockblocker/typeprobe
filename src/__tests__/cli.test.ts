@@ -1146,6 +1146,166 @@ describe("typeprobe v5 Effect CLI", () => {
 		}
 	}, 20_000);
 
+	test("audit --readable catches generic Omit/Pick return types while exempting params/aliases, and diff --files splits commas and rejects missing paths", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-ret-files-"));
+		const git = (...args: string[]) =>
+			execFileSync("git", args, { cwd: tmpDir, encoding: "utf8" });
+		try {
+			git("init");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test User");
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+						allowImportingTsExtensions: true,
+					},
+					include: ["src/**/*.ts"],
+				}),
+			);
+
+			// 1. Generic Omit<S, ...> return type fails `audit --readable`, while param & alias stay clean
+			const badFnFile = path.join(tmpDir, "src", "syncretism.ts");
+			fs.writeFileSync(
+				badFnFile,
+				[
+					"export function syncretismView<S extends { syncretized?: unknown }>(",
+					"\tsyncretism: S,",
+					'): Omit<S, "syncretized"> {',
+					"\tconst { syncretized: _, ...rest } = syncretism;",
+					"\treturn rest;",
+					"}",
+					"",
+				].join("\n"),
+			);
+			const cleanGenericFile = path.join(tmpDir, "src", "clean-generic.ts");
+			fs.writeFileSync(
+				cleanGenericFile,
+				[
+					'export type WithoutId<T> = Omit<T, "id">;',
+					'export function takePicked<T extends { id: string }>(x: Pick<T, "id">): string {',
+					"\treturn x.id;",
+					"}",
+					"export function asPartial<T>(x: T): Partial<T> {",
+					"\treturn x;",
+					"}",
+					"",
+				].join("\n"),
+			);
+
+			const badAudit = runCli(["audit", badFnFile, "--readable", "--format", "json"], {
+				cwd: tmpDir,
+			});
+			expect(badAudit.exitCode).toBe(1);
+			const badJson = JSON.parse(badAudit.stdout) as {
+				passed: boolean;
+				violations: Array<{ symbol?: string; gate: string }>;
+			};
+			expect(badJson.passed).toBe(false);
+			expect(
+				badJson.violations.some(
+					(v) => v.symbol === "syncretismView" && v.gate === "utility-type",
+				),
+			).toBe(true);
+
+			// Allowlist opt-out passes
+			const allowedAudit = runCli(
+				["audit", badFnFile, "--readable", "--allow", 'Omit<S, "syncretized">'],
+				{ cwd: tmpDir },
+			);
+			expect(allowedAudit.exitCode).toBe(0);
+
+			// Generic alias + parameter + Partial<T> return stay clean
+			const cleanAudit = runCli(["audit", cleanGenericFile, "--readable"], { cwd: tmpDir });
+			expect(cleanAudit.exitCode).toBe(0);
+
+			// 2. diff --files supports comma-separated & repeatable lists, deleted files, and fails loudly on missing files
+			const fileA = path.join(tmpDir, "src", "a.ts");
+			const fileB = path.join(tmpDir, "src", "b.ts");
+			const fileDel = path.join(tmpDir, "src", "deleted.ts");
+			fs.writeFileSync(fileA, "export type Alpha = string;\n");
+			fs.writeFileSync(fileB, "export type Beta = number;\n");
+			fs.writeFileSync(fileDel, "export type Gone = boolean;\n");
+			git("add", ".");
+			git("commit", "-m", "init");
+
+			fs.writeFileSync(fileA, "export type Alpha = number;\n");
+			fs.writeFileSync(fileB, "export type Beta = boolean;\n");
+			fs.rmSync(fileDel);
+
+			// Comma-separated --files diffs BOTH a.ts and b.ts
+			const commaDiff = runCli(
+				["diff", "HEAD", "--files", "src/a.ts,src/b.ts", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(commaDiff.exitCode).toBe(0);
+			const commaJson = JSON.parse(commaDiff.stdout) as {
+				filesChecked: string[];
+				changes: Array<{ name: string; kind: string }>;
+			};
+			expect(commaJson.filesChecked).toEqual(["src/a.ts", "src/b.ts"]);
+			expect(commaJson.changes.some((c) => c.name === "Alpha" && c.kind === "changed")).toBe(
+				true,
+			);
+			expect(commaJson.changes.some((c) => c.name === "Beta" && c.kind === "changed")).toBe(
+				true,
+			);
+
+			// Deleted file (exists only in HEAD) is valid and reports removed export
+			const delDiff = runCli(
+				["diff", "HEAD", "--files", "src/deleted.ts", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(delDiff.exitCode).toBe(0);
+			const delJson = JSON.parse(delDiff.stdout) as {
+				changes: Array<{ name: string; kind: string }>;
+			};
+			expect(delJson.changes.some((c) => c.name === "Gone" && c.kind === "removed")).toBe(
+				true,
+			);
+
+			// Nonexistent path fails loudly with FileNotFoundError (single and inside comma list)
+			const missingSingle = runCli(
+				["diff", "HEAD", "--files", "src/does-not-exist.ts", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(missingSingle.exitCode).toBe(1);
+			const missingSingleErr = JSON.parse(missingSingle.stderr) as {
+				error: string;
+				message: string;
+			};
+			expect(missingSingleErr.error).toBe("FileNotFoundError");
+			expect(missingSingleErr.message).toContain("src/does-not-exist.ts");
+
+			const missingInComma = runCli(
+				["diff", "HEAD", "--files", "src/a.ts,src/nope.ts", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(missingInComma.exitCode).toBe(1);
+			const missingCommaErr = JSON.parse(missingInComma.stderr) as {
+				error: string;
+				message: string;
+			};
+			expect(missingCommaErr.error).toBe("FileNotFoundError");
+			expect(missingCommaErr.message).toContain("src/nope.ts");
+
+			// Empty --files fails loudly with TargetParseError
+			const emptyFiles = runCli(["diff", "HEAD", "--files", " , ", "--format", "json"], {
+				cwd: tmpDir,
+			});
+			expect(emptyFiles.exitCode).toBe(1);
+			expect(JSON.parse(emptyFiles.stderr).error).toBe("TargetParseError");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
+
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";
 		const compiled = path.join(repoRoot, "dist", `typeprobe${ext}`);

@@ -18,16 +18,62 @@ import { renderAuditCompact, renderDiffCompact } from "../format/render.ts";
 import type { AuditOutput, DiffOutput, ReadabilityIssue } from "../schema.ts";
 
 describe("typeReadabilityIssues", () => {
-	test("flags unresolved utility types but ignores type parameters and string literals", () => {
+	test("flags unresolved utility types, catches generic Omit/Pick in return positions, and keeps parameter/alias exemptions", () => {
 		const issues = typeReadabilityIssues('Omit<User, "id">');
 		expect(issues).toHaveLength(1);
 		expect(issues[0]!.rule).toBe("utility-type");
 		expect(issues[0]!.text).toBe('Omit<User, "id">');
 
-		// Generic referencing in-scope type parameter T is not resolvable yet -> allowed
-		expect(typeReadabilityIssues('<T>(value: T): Omit<T, "id">')).toEqual([]);
 		// String literal spelling a utility type -> not flagged
 		expect(typeReadabilityIssues('"Omit<User, id>"')).toEqual([]);
+
+		// Generic Omit/Pick in function & method return positions ARE flagged (leak onto call sites)
+		const syncretismSig =
+			'<S extends { syncretized?: unknown; }>(syncretism: S): Omit<S, "syncretized">';
+		const synIssues = typeReadabilityIssues(syncretismSig);
+		expect(synIssues).toHaveLength(1);
+		expect(synIssues[0]!.rule).toBe("utility-type");
+		expect(synIssues[0]!.text).toBe('Omit<S, "syncretized">');
+
+		// Opt-out via allow works for intentional generic utilities
+		expect(typeReadabilityIssues(syncretismSig, { allow: ['Omit<S, "syncretized">'] })).toEqual(
+			[],
+		);
+
+		// Arrow return, wrapped Promise return, Pick return, and interface/object method returns
+		expect(typeReadabilityIssues('<T>(value: T) => Pick<T, "id">')).toHaveLength(1);
+		expect(
+			typeReadabilityIssues('<S extends Base>(x: S): Promise<Omit<S, "secret"> | null>'),
+		).toHaveLength(1);
+		expect(
+			typeReadabilityIssues(
+				'interface Svc { view<S extends Base>(s: S): Omit<S, "syncretized">; take<S>(x: Pick<S, "id">): void; }',
+			),
+		).toHaveLength(1);
+		expect(
+			typeReadabilityIssues(
+				'{ readonly view: <S extends Base>(s: S) => Omit<S, "syncretized">; }',
+			),
+		).toHaveLength(1);
+
+		// Parameter positions stay exempt (including callbacks inside parameter lists)
+		expect(typeReadabilityIssues("<T>(input: Partial<T>): T")).toEqual([]);
+		expect(typeReadabilityIssues('<T>(x: Pick<T, "id">): string')).toEqual([]);
+		expect(typeReadabilityIssues('<T>(cb: (x: T) => Omit<T, "id">): void')).toEqual([]);
+		expect(typeReadabilityIssues('<T>(x: Omit<T, "id">): number')).toEqual([]);
+
+		// Generic type alias definitions stay exempt
+		expect(typeReadabilityIssues('type WithoutId<T> = Omit<T, "id">')).toEqual([]);
+		expect(typeReadabilityIssues('type Picked<T> = Pick<T, "id">')).toEqual([]);
+		expect(typeReadabilityIssues('type Mapper<T> = (x: T) => Omit<T, "id">')).toEqual([]);
+
+		// Generic Partial/Required/Readonly/Record in return positions stay exempt
+		expect(typeReadabilityIssues("<T>(x: T): Partial<T>")).toEqual([]);
+		expect(typeReadabilityIssues("<T>(x: T): Required<T>")).toEqual([]);
+		expect(typeReadabilityIssues("<T>(x: T): Readonly<T>")).toEqual([]);
+		expect(
+			typeReadabilityIssues("<K extends string, V>(k: K, v: V): Readonly<Record<K, V>>"),
+		).toEqual([]);
 	});
 
 	test("exempts Readonly<Record<K, V>> for broad index keys while still flagging Readonly<User> and narrow Records", () => {

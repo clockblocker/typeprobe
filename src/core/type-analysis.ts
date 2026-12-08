@@ -183,6 +183,10 @@ function collectTypeParameters(tokens: readonly Token[]): Set<string> {
 		const tok = tokens[i]!;
 		if (tok.kind !== SyntaxKind.LessThanToken) continue;
 		const prev = tokens[i - 1];
+		const close = findMatchingClose(tokens, i);
+		if (close < 0) continue;
+		// Verify it's a declaration `<T>(...)` or `method<T>(...)` or `type Foo<T> =` or `interface Foo<T> {`
+		const after = tokens[close + 1];
 		const isDeclTypeParams =
 			i === 0 ||
 			prev?.kind === SyntaxKind.EqualsGreaterThanToken ||
@@ -190,6 +194,9 @@ function collectTypeParameters(tokens: readonly Token[]): Set<string> {
 			prev?.kind === SyntaxKind.OpenParenToken ||
 			prev?.kind === SyntaxKind.SemicolonToken ||
 			prev?.kind === SyntaxKind.OpenBraceToken ||
+			(after?.kind === SyntaxKind.OpenParenToken &&
+				(prev?.kind === SyntaxKind.Identifier ||
+					prev?.kind === SyntaxKind.QuestionToken)) ||
 			(prev?.kind === SyntaxKind.Identifier &&
 				i >= 2 &&
 				(tokens[i - 2]!.text === "type" ||
@@ -197,10 +204,6 @@ function collectTypeParameters(tokens: readonly Token[]): Set<string> {
 					tokens[i - 2]!.text === "class" ||
 					tokens[i - 2]!.text === "function"));
 		if (!isDeclTypeParams) continue;
-		const close = findMatchingClose(tokens, i);
-		if (close < 0) continue;
-		// Verify it's a declaration `<T>(...)` or `type Foo<T> =` or `interface Foo<T> {`
-		const after = tokens[close + 1];
 		const isParamList =
 			after?.kind === SyntaxKind.OpenParenToken ||
 			after?.kind === SyntaxKind.EqualsToken ||
@@ -513,6 +516,216 @@ function collectTaggedErrorReadonlyOffsets(tokens: readonly Token[]): Set<number
 
 const MAX_ISSUE_EXCERPT_CHARS = 140;
 
+const RETURN_GENERIC_UTILITIES = new Set<string>(["Omit", "Pick"]);
+
+const FN_DECL_MODIFIERS = new Set<string>([
+	"export",
+	"declare",
+	"async",
+	"function",
+	"abstract",
+	"public",
+	"private",
+	"protected",
+	"static",
+	"readonly",
+	"get",
+	"set",
+	"new",
+]);
+
+function isCallableMemberName(tok: Token): boolean {
+	return (
+		tok.kind === SyntaxKind.Identifier ||
+		tok.kind === SyntaxKind.StringLiteral ||
+		tok.kind === SyntaxKind.NumericLiteral ||
+		tok.kind === SyntaxKind.NoSubstitutionTemplateLiteral ||
+		(tok.kind >= SyntaxKind.FirstKeyword && tok.kind <= SyntaxKind.LastKeyword)
+	);
+}
+
+/**
+ * If `tokens[start..end)` begins with a function, arrow, call, construct, or method
+ * signature (`[mods] [name] [?] [<...>] (...) (: | =>) ReturnType`), return the
+ * token index where `ReturnType` begins. Otherwise return `undefined`.
+ */
+function findFunctionReturnStart(
+	tokens: readonly Token[],
+	start: number,
+	end: number,
+): number | undefined {
+	let cur = start;
+	let sawFunctionKeyword = false;
+	while (cur < end && FN_DECL_MODIFIERS.has(tokens[cur]!.text)) {
+		if (tokens[cur]!.text === "function") sawFunctionKeyword = true;
+		cur++;
+	}
+	if (cur >= end) return undefined;
+
+	// Skip optional method / function name (identifier, keyword, literal, or computed `[expr]`)
+	if (tokens[cur]!.kind === SyntaxKind.OpenBracketToken) {
+		const closeBracket = findMatchingClose(tokens, cur);
+		if (closeBracket > cur && closeBracket + 1 < end) {
+			const afterName = tokens[closeBracket + 1]!;
+			const afterOpt =
+				afterName.kind === SyntaxKind.QuestionToken ? tokens[closeBracket + 2] : afterName;
+			if (
+				afterOpt &&
+				(afterOpt.kind === SyntaxKind.OpenParenToken ||
+					afterOpt.kind === SyntaxKind.LessThanToken)
+			) {
+				cur =
+					afterName.kind === SyntaxKind.QuestionToken
+						? closeBracket + 2
+						: closeBracket + 1;
+			}
+		}
+	} else if (
+		tokens[cur]!.kind !== SyntaxKind.OpenParenToken &&
+		tokens[cur]!.kind !== SyntaxKind.LessThanToken &&
+		isCallableMemberName(tokens[cur]!)
+	) {
+		const next = tokens[cur + 1];
+		const afterOpt = next?.kind === SyntaxKind.QuestionToken ? tokens[cur + 2] : next;
+		if (
+			sawFunctionKeyword ||
+			(afterOpt &&
+				(afterOpt.kind === SyntaxKind.OpenParenToken ||
+					afterOpt.kind === SyntaxKind.LessThanToken))
+		) {
+			cur = next?.kind === SyntaxKind.QuestionToken ? cur + 2 : cur + 1;
+		}
+	}
+
+	if (cur < end && tokens[cur]!.kind === SyntaxKind.LessThanToken) {
+		const closeAngle = findMatchingClose(tokens, cur);
+		if (closeAngle < 0 || closeAngle >= end) return undefined;
+		cur = closeAngle + 1;
+	}
+
+	if (cur >= end || tokens[cur]!.kind !== SyntaxKind.OpenParenToken) return undefined;
+	const closeParen = findMatchingClose(tokens, cur);
+	if (closeParen < 0 || closeParen + 2 >= end) return undefined;
+
+	const sep = tokens[closeParen + 1]!;
+	if (sep.kind !== SyntaxKind.ColonToken && sep.kind !== SyntaxKind.EqualsGreaterThanToken) {
+		return undefined;
+	}
+	return closeParen + 2;
+}
+
+/**
+ * Collect byte offsets of `Omit<...>` / `Pick<...>` utility-type identifiers that
+ * appear in function or method return positions (excluding function parameter lists
+ * and `type Name<...> = ...` alias definitions).
+ */
+function collectReturnUtilityOffsets(tokens: readonly Token[]): Set<number> {
+	const offsets = new Set<number>();
+	if (tokens.length === 0 || tokens[0]!.text === "type") return offsets;
+
+	const visitRange = (rawStart: number, rawEnd: number, inReturn: boolean): void => {
+		const [start, end] = unwrapParens(tokens, rawStart, rawEnd);
+		if (start >= end) return;
+
+		// Standalone function / arrow / method signature: skip parameter list, inspect return type
+		const retStart = findFunctionReturnStart(tokens, start, end);
+		if (retStart !== undefined) {
+			visitRange(retStart, end, true);
+			return;
+		}
+
+		// Split top-level unions (`|`) and intersections (`&`) so each branch is checked cleanly
+		const unionParts = splitTopLevel(tokens, start, end, SyntaxKind.BarToken);
+		if (unionParts.length > 1) {
+			for (const [uStart, uEnd] of unionParts) visitRange(uStart, uEnd, inReturn);
+			return;
+		}
+		const interParts = splitTopLevel(tokens, start, end, SyntaxKind.AmpersandToken);
+		if (interParts.length > 1) {
+			for (const [aStart, aEnd] of interParts) visitRange(aStart, aEnd, inReturn);
+			return;
+		}
+
+		for (let i = start; i < end; i++) {
+			const tok = tokens[i]!;
+
+			if (tok.kind === SyntaxKind.OpenBraceToken) {
+				const closeBrace = findMatchingClose(tokens, i);
+				if (closeBrace > i && closeBrace < end) {
+					const members = splitTopLevel(
+						tokens,
+						i + 1,
+						closeBrace,
+						SyntaxKind.SemicolonToken,
+					);
+					for (const [mStart, mEnd] of members) {
+						if (mStart >= mEnd) continue;
+						const mRet = findFunctionReturnStart(tokens, mStart, mEnd);
+						if (mRet !== undefined) {
+							visitRange(mRet, mEnd, true);
+							continue;
+						}
+						const colonIdx = findTopLevelToken(
+							tokens,
+							mStart,
+							mEnd,
+							SyntaxKind.ColonToken,
+						);
+						if (colonIdx >= 0 && colonIdx + 1 < mEnd) {
+							visitRange(colonIdx + 1, mEnd, inReturn);
+						}
+					}
+					i = closeBrace;
+					continue;
+				}
+			}
+
+			if (
+				tok.kind === SyntaxKind.Identifier &&
+				tokens[i + 1]?.kind === SyntaxKind.LessThanToken
+			) {
+				const closeAngle = findMatchingClose(tokens, i + 1);
+				if (closeAngle > i + 1 && closeAngle < end) {
+					if (inReturn && RETURN_GENERIC_UTILITIES.has(tok.text)) {
+						offsets.add(tok.start);
+					}
+					for (const [argS, argE] of splitTopLevel(
+						tokens,
+						i + 2,
+						closeAngle,
+						SyntaxKind.CommaToken,
+					)) {
+						visitRange(argS, argE, inReturn);
+					}
+					i = closeAngle;
+					continue;
+				}
+			}
+
+			if (
+				tok.kind === SyntaxKind.OpenParenToken ||
+				tok.kind === SyntaxKind.OpenBracketToken
+			) {
+				const close = findMatchingClose(tokens, i);
+				if (close > i && close < end) {
+					for (const [elemS, elemE] of splitTopLevel(
+						tokens,
+						i + 1,
+						close,
+						SyntaxKind.CommaToken,
+					)) {
+						visitRange(elemS, elemE, inReturn);
+					}
+					i = close;
+				}
+			}
+		}
+	};
+
+	visitRange(0, tokens.length, false);
+	return offsets;
+}
+
 function formatIssueExcerpt(spanText: string): string {
 	const flat = singleLine(spanText);
 	if (flat.length <= MAX_ISSUE_EXCERPT_CHARS) return flat;
@@ -541,6 +754,7 @@ export function typeReadabilityIssues(
 	const flaggedUtilities = new Set(utilityTypes === false ? [] : utilityTypes);
 	const typeParams = collectTypeParameters(tokens);
 	const taggedErrorReadonlyOffsets = collectTaggedErrorReadonlyOffsets(tokens);
+	const returnUtilityOffsets = collectReturnUtilityOffsets(tokens);
 
 	// Track flagged byte ranges per rule so nested duplicates aren't double-reported
 	const utilityRanges: Array<readonly [number, number]> = [];
@@ -569,11 +783,15 @@ export function typeReadabilityIssues(
 			if (close < 0) continue;
 
 			// Utility type check
+			const mentionsTypeParam = spanMentionsTypeParam(tokens, i + 2, close, typeParams);
+			const exemptGenericParam =
+				mentionsTypeParam &&
+				!(RETURN_GENERIC_UTILITIES.has(tok.text) && returnUtilityOffsets.has(tok.start));
 			if (
 				flaggedUtilities.has(tok.text) &&
 				!insideRange(utilityRanges, tok.start) &&
 				tokens[i - 1]?.kind !== SyntaxKind.DotToken &&
-				!spanMentionsTypeParam(tokens, i + 2, close, typeParams) &&
+				!exemptGenericParam &&
 				!isReadonlyBroadRecord(tokens, i, close) &&
 				!taggedErrorReadonlyOffsets.has(tok.start)
 			) {

@@ -169,10 +169,20 @@ export interface ReadabilityRules {
 Built-in exemptions avoid common false positives:
 
 - **Autocomplete-preserving empty intersections**: `string & {}` and `number & {}` are never flagged as `object-intersection`.
+- **Branded primitives**: primitive intersections with object brand tags (`string & { readonly __brand?: unique symbol; ... }`, `number & { ... }`, `bigint & { ... }`, `symbol & { ... }`, `boolean & { ... }`, including chained brand literals) are exempt from `object-intersection`. Leaks nested inside brand property values (e.g. `string & { readonly meta: User & { extra: number } }`) and object intersections (`User & { extra: number }`, `{ a: string } & { b: number }`) are still flagged.
 - **Readonly broad-key dictionaries**: `Readonly<Record<K, V>>` where `K` is `string`, `number`, `symbol`, `PropertyKey`, or a union thereof (e.g. `Readonly<Record<string, string>>`) is exempt from `utility-type`. `Readonly<User>`, `Readonly<Record<"a" | "b", string>>`, and nested `Readonly<Record<string, Omit<User, "id">>>` are still flagged.
 - **Effect v4 `Data.TaggedError` & `Data.Error` wrappers**: `YieldableError & { readonly _tag: "..."; } & Readonly<{ ... }>` and `YieldableError & Readonly<{ ... }>` are exempt only on their validated outer wrapper, while leaks nested inside payload fields (`Omit<User, "id">`, `User & { extra: string }`) or outside the error wrapper are still flagged.
 - **Deferred generic parameters**: utility types referencing in-scope type parameters are exempt in function parameters (`<T>(x: Partial<T>)`, `<T>(x: Pick<T, "id">)`), generic type alias definitions (`type WithoutId<T> = Omit<T, "id">`), and non-`Omit`/`Pick` return wrappers (`<T>(x: T) => Partial<T>`, `<K, V>(...) => Readonly<Record<K, V>>`). Generic `Omit<S, ...>` and `Pick<S, ...>` in **function / method return positions** (`<S>(s: S): Omit<S, "syncretized">`) *are* flagged because they leak unresolved `Omit`/`Pick` onto concrete call-site hovers unless flattened (opt out intentional generic pickers via `allow` / `--allow`).
-- **Allowlist**: pass `allow: ['string & { readonly __brand: "UserId"; }']` for intentional branded types.
+- **Allowlist**: pass `allow: ['User & { readonly __extra: string; }']` for intentional object intersections or unresolved utility types.
+
+---
+
+## Upgrading from `typeprobe@4` (Alias Preservation & Union Order)
+
+Starting in v5, `typeprobe` passes each declaration's real `enclosingDeclaration` (with `UseAliasDefinedOutsideCurrentScope`) to TS7's type printer, matching what developers see in VS Code:
+
+- **In-scope type aliases stay preserved** instead of silently expanding into giant structural literals (use `typeprobe hover --verbosity 1` / `2` when you want to inspect expanded IDE tooltips).
+- **Source union order is preserved by default** instead of rewriting unions alphabetically. If you have v4 `printed` snapshots that expect deterministic alphabetical union ordering (`null` and `undefined` last), pass `sortUnions: true` in `typeprobe/testing` (or `--sort-unions` in CLI `audit` / `hover` / `eval`).
 
 ---
 
@@ -224,12 +234,15 @@ Key fields on `AuditOutput` (inspect full schemas via `typeprobe api typeprobe A
 | `output.files` | `readonly AuditFile[]` | Per-file audit reports. |
 | `output.projectCost?` | whole-project diagnostics | Present when `--project-cost` is enabled. |
 | `file.file` | `string` | Audited source file path. |
+| `file.configFile?` | `string` | Matched `tsconfig.json` (useful in solution-style projects with `"references"`). |
 | `file.totals` | `{ symbols, issues, chars, nodes, maxDepth, maxUnion }` | Aggregated structural metrics for the file. |
 | `file.combinedCost?` | `{ instantiations, types }` | Combined exported `surface` instantiation cost. |
 | `file.checkCost?` | `{ instantiations, types }` | Fresh-checker implementation body `check` cost. |
+| `file.checkBreakdown?` | `{ own, imported, topImported }` | Splits `checkCost` into own-file work vs. transitive imported symbol work (top 5 imported files). |
 | `file.symbols` | `readonly AuditSymbol[]` | Audited declarations for the file. |
 | `symbol.*` | `name`, `kind`, `exported`, `line`, `column`, `definedIn?`, `signature`, `issues`, `metrics`, `cost?` | Per-symbol hover signature, readability issues, metrics (`{ chars, nodes, depth, unionMembers, intersections }`), and optional `{ instantiations, types }`. |
 | `tp.evalCode(code, opts)` | `{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost? }` | In-memory snippet evaluation with diagnostics, inferred symbols, and optional `surface` / `check` costs. |
+| `tp.trace(opts)` | `{ wallCheckMs, cpuCheckMs, totalFiles, totalHotspots, directories, files, hotspots, limitEvents, passed }` | Whole-project TS7 `--generateTrace` profiler with directory rollups, slowest files, hot `file:line:col` expressions, and depth-limit counts. |
 | `tp.completionsAtTargets` / `evalCompletions` | `{ passed, results: { file, line, column, completions: string[], entries, missing?: string[] }[] }` | TS7 LSP completion entries and optional `--contains` missing-item check. |
 
 ---

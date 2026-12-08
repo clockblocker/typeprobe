@@ -7,8 +7,8 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 ## When to Use Which Command
 1. **Audit exported types & CI budgets** (files, dirs, \`package.json\` exports, globs — follows barrel re-exports with dedup, defaults to \`--top 30\`, issues first, collapses clean files in >5-file audits unless \`--full\` / \`--top 0\`, shows inline \`[... | Xc, dN]\` size/depth):
    \`typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantiations 10000\`
-   - Readability issues & \`any-leak\` are always reported inline; \`--readable\` gates \`utility-type\`/\`object-intersection\`/\`truncation\` and \`--no-any\` gates \`any-leak\` separately (exempts \`string & {}\`, \`Readonly<Record<K, V>>\`, Effect \`Data.TaggedError\` / \`Data.Error\`).
-   - Also: \`--sort cost|chars|name|source\` (\`cost\` tie-breaks by \`chars\` desc → \`nodes\` desc → \`name\`; JSON stays \`source\` unless \`--sort\`/\`--cost\`), \`--top 0\`, \`--full\`, \`--max-type-chars N\`, \`--max-check-instantiations N\`, \`--allow "..."\`, \`--all\`; \`--cost\` reuses one TS6 worker and shows both \`surface\` export cost and \`check\` body cost.
+   - Readability issues & \`any-leak\` are always reported inline; \`--readable\` gates \`utility-type\`/\`object-intersection\`/\`truncation\` and \`--no-any\` gates \`any-leak\` separately (exempts \`string & {}\`, branded primitives \`string|number|bigint|symbol|boolean & { ... }\`, \`Readonly<Record<K, V>>\`, Effect \`Data.TaggedError\` / \`Data.Error\`).
+   - Also: \`--sort cost|chars|name|source\` (\`cost\` tie-breaks by \`chars\` desc → \`nodes\` desc → \`name\`; JSON stays \`source\` unless \`--sort\`/\`--cost\`), \`--top 0\`, \`--full\`, \`--max-type-chars N\`, \`--max-check-instantiations N\`, \`--allow "..."\`, \`--all\`; \`--cost\` reuses one TS6 worker and shows both \`surface\` export cost and \`check\` body cost split into \`own + imported\` (with top imported files).
 2. **Catch PR / refactor type drift** (in-memory TS7 virtual FS overlay, zero repo mutations; follows barrel re-exports, reports \`any-leak\` & readability regressions):
    \`typeprobe diff HEAD --fail-on-regressions\` (also: \`--full\`, \`--max-chars N\`, \`--allow "..."\`, \`--files a.ts,b.ts\`)
 3. **Inspect 1+ symbols, expressions, or cursor completions in one call** (untruncated TS7 by default, always reports metrics, readability issues & \`any-leak\`):
@@ -23,6 +23,8 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
    - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval -p tsconfig.json\`
    - Bash: \`typeprobe eval -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
    - Open-union autocomplete check (zero fixture files): \`typeprobe eval --completions --contains OPEN,CLOSED <<< 'type S = "OPEN" | "CLOSED" | (string & {}); const s: S = "/*|*/";'\`
+6. **Profile whole-project TS7 check time** (wraps TS7 \`--generateTrace\` with auto-cleaned temp dir — directory rollups, slowest files, hot expressions mapped to \`file:line:col\` + source snippet, and depth/recursion limit counts):
+   \`typeprobe trace -p tsconfig.json --top 15 --group-depth 3\` (also: \`--min-ms N\`, \`--max-check-ms N\` CI gate)
 
 ## Type-Craft & Stopping Rules
 - Prefer \`interface extends\` over \`&\` intersections (cached nominally by TS, flat hovers).
@@ -40,7 +42,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 - \`await expectTypes(file, { types: [...], readable?, noAny?, maxInstantiations?, maxTypes?, project? })\`
 - \`await inferredType(file, target)\` | \`await inferredTypeInfo(file, target)\` | \`await inferredTypeCost(file, target | { names } | { targets })\` | \`await inferredCompletions(file, { line, text, cursor? })\` | \`await inferredTypeIssues(file, target)\`
 
-Shared flags: \`-p, --project <tsconfig>\` | \`-f, --format compact|json\` (JSON is never truncated) | \`--timeout <sec>\` (watchdog killing hung TS7 & TS6; default: \`20s\` eval/hover/api, \`60s\` audit/diff, \`0\` = unlimited).
+Shared flags: \`-p, --project <tsconfig>\` | \`-f, --format compact|json\` (JSON is never truncated) | \`--timeout <sec>\` (watchdog killing hung TS7 & TS6; default: \`20s\` eval/hover/api, \`60s\` audit/diff, \`120s\` trace, \`0\` = unlimited).
 Sub-guides: \`typeprobe guide --testing\` | \`typeprobe guide --agents-md\`.
 `;
 
@@ -76,10 +78,11 @@ test("public types stay readable and cheap", async () => {
 ## Programmatic \`Typeprobe\` Service Result Shapes (\`import { Typeprobe, TypeprobeLive } from "typeprobe"\`)
 - \`Typeprobe.audit(inputs, opts)\` -> \`AuditOutput\`:
   - \`passed: boolean\`, \`violations: { file?, symbol?, line?, gate, message }[]\`, \`files: AuditFile[]\`, \`projectCost?\`, \`compiler\`
-  - \`files[i]\` (\`AuditFile\`): \`{ file, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?: { instantiations, types }, checkCost?: { instantiations, types }, symbols: AuditSymbol[] }\`
-    *(exported surface cost is \`files[i].combinedCost?.instantiations\`, body check cost is \`files[i].checkCost?.instantiations\`, issue count is \`files[i].totals.issues\`)*
+  - \`files[i]\` (\`AuditFile\`): \`{ file, configFile?, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?: { instantiations, types }, checkCost?: { instantiations, types }, checkBreakdown?: { own, imported, topImported }, symbols: AuditSymbol[] }\`
+    *(exported surface cost is \`files[i].combinedCost?.instantiations\`, body check cost is \`files[i].checkCost?.instantiations\` split by \`checkBreakdown\`, issue count is \`files[i].totals.issues\`)*
   - \`files[i].symbols[j]\` (\`AuditSymbol\`): \`{ name, kind, exported, line, column, definedIn?, signature, issues, metrics: { chars, nodes, depth, unionMembers, intersections }, cost?: { instantiations, types } }\`
 - \`Typeprobe.evalCode(code, opts)\` -> \`{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost? }\`
+- \`Typeprobe.trace(opts)\` -> \`{ wallCheckMs, cpuCheckMs, totalFiles, totalHotspots, directories, files, hotspots, limitEvents, project, groupDepth, hint?, passed, compiler }\`
 - \`Typeprobe.completionsAtTargets(targets, opts)\` / \`evalCompletions(code, opts)\` -> \`{ passed, results: { file, line, column, completions: string[], entries, missing?: string[] }[] }\`
 - Discover full signatures anytime via \`typeprobe api typeprobe\` or \`typeprobe api typeprobe/testing\`.
 `;

@@ -15,7 +15,7 @@ export const PAGES: readonly PageDef[] = [
 		isHome: true,
 		subItems: [
 			{ label: "Quick Start", href: "./index.html#quick-start" },
-			{ label: "The 6 Commands", href: "./index.html#the-6-commands" },
+			{ label: "The 7 Commands", href: "./index.html#the-7-commands" },
 			{ label: "Evidence & ROI", href: "./index.html#evidence-roi" },
 			{ label: "For Coding Agents", href: "./index.html#for-coding-agents" },
 		],
@@ -27,13 +27,14 @@ export const PAGES: readonly PageDef[] = [
 		section: "Reference",
 		title: "CLI Reference — typeprobe v5",
 		description:
-			"Complete reference for audit, diff, hover, api, eval, and guide commands, flags, smart defaults, watchdog timeouts, and JSON contracts.",
+			"Complete reference for audit, diff, hover, api, eval, trace, and guide commands, flags, smart defaults, watchdog timeouts, and JSON contracts.",
 		subItems: [
 			{ label: "audit", href: "./cli.html#typeprobe-audit" },
 			{ label: "diff", href: "./cli.html#typeprobe-diff" },
 			{ label: "hover", href: "./cli.html#typeprobe-hover" },
 			{ label: "api", href: "./cli.html#typeprobe-api" },
 			{ label: "eval", href: "./cli.html#typeprobe-eval" },
+			{ label: "trace", href: "./cli.html#typeprobe-trace" },
 			{ label: "guide", href: "./cli.html#typeprobe-guide" },
 		],
 	},

@@ -63,6 +63,28 @@ export const TypeCostSchema: Schema.Codec<TypeCost> = Schema.Struct({
 	compiler: Schema.optionalKey(Schema.String),
 });
 
+export interface ImportedCostItem {
+	readonly file: string;
+	readonly instantiations: number;
+	readonly types: number;
+}
+export const ImportedCostItemSchema: Schema.Codec<ImportedCostItem> = Schema.Struct({
+	file: Schema.String,
+	instantiations: Schema.Number,
+	types: Schema.Number,
+});
+
+export interface CheckCostBreakdown {
+	readonly own: TypeCost;
+	readonly imported: TypeCost;
+	readonly topImported: readonly ImportedCostItem[];
+}
+export const CheckCostBreakdownSchema: Schema.Codec<CheckCostBreakdown> = Schema.Struct({
+	own: TypeCostSchema,
+	imported: TypeCostSchema,
+	topImported: Schema.Array(ImportedCostItemSchema),
+});
+
 export interface TypeMetrics {
 	readonly chars: number;
 	readonly nodes: number;
@@ -126,6 +148,7 @@ export interface HoverResult {
 	readonly metrics?: TypeMetrics;
 	readonly cost?: TypeCost;
 	readonly target?: string;
+	readonly configFile?: string;
 }
 export const HoverResultSchema: Schema.Codec<HoverResult> = Schema.Struct({
 	file: Schema.String,
@@ -143,6 +166,7 @@ export const HoverResultSchema: Schema.Codec<HoverResult> = Schema.Struct({
 	metrics: Schema.optionalKey(TypeMetricsSchema),
 	cost: Schema.optionalKey(TypeCostSchema),
 	target: Schema.optionalKey(Schema.String),
+	configFile: Schema.optionalKey(Schema.String),
 });
 
 export interface HoverOutput {
@@ -200,17 +224,21 @@ export const AuditFileTotalsSchema: Schema.Codec<AuditFileTotals> = Schema.Struc
 
 export interface AuditFile {
 	readonly file: string;
+	readonly configFile?: string;
 	readonly symbols: readonly AuditSymbol[];
 	readonly totals: AuditFileTotals;
 	readonly combinedCost?: TypeCost;
 	readonly checkCost?: TypeCost;
+	readonly checkBreakdown?: CheckCostBreakdown;
 }
 export const AuditFileSchema: Schema.Codec<AuditFile> = Schema.Struct({
 	file: Schema.String,
+	configFile: Schema.optionalKey(Schema.String),
 	symbols: Schema.Array(AuditSymbolSchema),
 	totals: AuditFileTotalsSchema,
 	combinedCost: Schema.optionalKey(TypeCostSchema),
 	checkCost: Schema.optionalKey(TypeCostSchema),
+	checkBreakdown: Schema.optionalKey(CheckCostBreakdownSchema),
 });
 
 export interface AuditViolation {
@@ -449,6 +477,87 @@ export interface CompletionsOutput {
 export const CompletionsOutputSchema: Schema.Codec<CompletionsOutput> = Schema.Struct({
 	compiler: CompilerInfoSchema,
 	results: Schema.Array(CompletionsTargetResultSchema),
+	passed: Schema.Boolean,
+});
+
+export interface TraceDirectoryRollup {
+	readonly directory: string;
+	readonly ms: number;
+	readonly percent: number;
+	readonly fileCount: number;
+}
+export const TraceDirectoryRollupSchema: Schema.Codec<TraceDirectoryRollup> = Schema.Struct({
+	directory: Schema.String,
+	ms: Schema.Number,
+	percent: Schema.Number,
+	fileCount: Schema.Number,
+});
+
+export interface TraceFileHotspot {
+	readonly file: string;
+	readonly ms: number;
+	readonly percent: number;
+}
+export const TraceFileHotspotSchema: Schema.Codec<TraceFileHotspot> = Schema.Struct({
+	file: Schema.String,
+	ms: Schema.Number,
+	percent: Schema.Number,
+});
+
+export interface TraceHotspot {
+	readonly file: string;
+	readonly line: number;
+	readonly column: number;
+	readonly event: string;
+	readonly ms: number;
+	readonly snippet?: string;
+}
+export const TraceHotspotSchema: Schema.Codec<TraceHotspot> = Schema.Struct({
+	file: Schema.String,
+	line: Schema.Number,
+	column: Schema.Number,
+	event: Schema.String,
+	ms: Schema.Number,
+	snippet: Schema.optionalKey(Schema.String),
+});
+
+export interface TraceLimitSummary {
+	readonly name: string;
+	readonly count: number;
+}
+export const TraceLimitSummarySchema: Schema.Codec<TraceLimitSummary> = Schema.Struct({
+	name: Schema.String,
+	count: Schema.Number,
+});
+
+export interface TraceOutput {
+	readonly compiler: CompilerInfo;
+	readonly project: string;
+	readonly groupDepth: number;
+	readonly wallCheckMs: number;
+	readonly cpuCheckMs: number;
+	readonly totalFiles: number;
+	readonly totalHotspots: number;
+	readonly directories: readonly TraceDirectoryRollup[];
+	readonly files: readonly TraceFileHotspot[];
+	readonly hotspots: readonly TraceHotspot[];
+	readonly limitEvents: readonly TraceLimitSummary[];
+	readonly hint?: string;
+	readonly passed: boolean;
+}
+export const TraceOutputSchema: Schema.Codec<TraceOutput> = Schema.Struct({
+	compiler: CompilerInfoSchema,
+	project: Schema.String,
+	groupDepth: Schema.Number,
+	wallCheckMs: Schema.Number,
+	cpuCheckMs: Schema.Number,
+	totalFiles: Schema.Number,
+	totalHotspots: Schema.Number,
+	directories: Schema.Array(TraceDirectoryRollupSchema),
+	files: Schema.Array(TraceFileHotspotSchema),
+	hotspots: Schema.Array(TraceHotspotSchema),
+	limitEvents: Schema.Array(TraceLimitSummarySchema),
+	hint: Schema.optionalKey(Schema.String),
 	passed: Schema.Boolean,
 });
 

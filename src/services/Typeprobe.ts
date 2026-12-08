@@ -68,6 +68,7 @@ import {
 } from "../core/ts7-ast.ts";
 import { resolveTs7Executable, runTs7ExtendedDiagnostics } from "../core/ts7-exe.ts";
 import { type HoverVerbosityLevel, queryTs7LspHover } from "../core/ts7-lsp.ts";
+import { runTs7Trace } from "../core/ts7-trace.ts";
 import {
 	computeTypeMetrics,
 	type ReadabilityRules,
@@ -92,6 +93,7 @@ import type {
 	AuditOutput,
 	AuditSymbol,
 	AuditViolation,
+	CheckCostBreakdown,
 	CompilerInfo,
 	CompletionEntry,
 	CompletionsOutput,
@@ -103,6 +105,7 @@ import type {
 	HoverOutput,
 	HoverResult,
 	ProjectCost,
+	TraceOutput,
 	TypeCost,
 } from "../schema.ts";
 
@@ -213,6 +216,16 @@ export interface EvalCompletionsOptions {
 	readonly timeoutMs?: number;
 }
 
+export interface TraceOptions {
+	readonly project?: string;
+	readonly cwd?: string;
+	readonly top?: number;
+	readonly groupDepth?: number;
+	readonly minMs?: number;
+	readonly maxCheckMs?: number;
+	readonly timeoutMs?: number;
+}
+
 export interface TypeprobeShape {
 	readonly hover: (
 		targets: readonly (string | ParsedTarget)[],
@@ -248,6 +261,7 @@ export interface TypeprobeShape {
 		readonly cwd?: string;
 		readonly timeoutMs?: number;
 	}) => Effect.Effect<ProjectCost, TypeprobeError>;
+	readonly trace: (options?: TraceOptions) => Effect.Effect<TraceOutput, TypeprobeError>;
 }
 
 export class Typeprobe extends Context.Service<Typeprobe, TypeprobeShape>()(
@@ -1437,6 +1451,9 @@ export function makeTypeprobeService(): {
 							issues,
 							metrics,
 							...(entry.raw ? { target: entry.raw } : {}),
+							...(project.configFileName
+								? { configFile: project.configFileName }
+								: {}),
 						};
 					}
 				},
@@ -1817,6 +1834,7 @@ export function makeTypeprobeService(): {
 
 						let combinedCost: TypeCost | undefined;
 						let checkCost: TypeCost | undefined;
+						let checkBreakdown: CheckCostBreakdown | undefined;
 						if (options.needTs6Cost) {
 							deadline?.throwIfExpired();
 							const measureCost = options.costSession
@@ -1833,12 +1851,14 @@ export function makeTypeprobeService(): {
 									project: options.project,
 									includeCombined: symbols.length > 0,
 									includeCheck: true,
+									includeCheckBreakdown: true,
 									timeoutMs: deadline?.remainingMs(),
 									timeoutLabel: "audit --cost",
 								},
 							);
 							combinedCost = measured.combined;
 							checkCost = measured.checkCost;
+							checkBreakdown = measured.checkBreakdown;
 							for (let i = 0; i < symbols.length; i++) {
 								symbols[i] = { ...symbols[i]!, cost: measured.costs[i] };
 							}
@@ -1893,10 +1913,14 @@ export function makeTypeprobeService(): {
 
 						auditedFiles.push({
 							file: absFile,
+							...(project.configFileName
+								? { configFile: project.configFileName }
+								: {}),
 							symbols,
 							totals,
 							...(combinedCost ? { combinedCost } : {}),
 							...(checkCost ? { checkCost } : {}),
+							...(checkBreakdown ? { checkBreakdown } : {}),
 						});
 					}
 				},
@@ -3232,6 +3256,21 @@ export function makeTypeprobeService(): {
 		});
 	};
 
+	const traceImpl = async (options: TraceOptions = {}): Promise<TraceOutput> => {
+		const cwd = path.resolve(options.cwd ?? process.cwd());
+		const ref = resolveProjectRef(cwd, options.project);
+		const compiler = resolveTs7Executable(ref.root);
+		return runTs7Trace(compiler, {
+			projectFile: ref.projectFile,
+			rootDir: ref.root,
+			groupDepth: options.groupDepth ?? 3,
+			top: options.top ?? 15,
+			minMs: options.minMs ?? 1,
+			maxCheckMs: options.maxCheckMs,
+			timeoutMs: options.timeoutMs,
+		});
+	};
+
 	return {
 		service: {
 			hover: (targets, options) => wrapPromise(() => hoverImpl(targets, options)),
@@ -3245,6 +3284,7 @@ export function makeTypeprobeService(): {
 			evalCompletions: (code, options) =>
 				wrapPromise(() => evalCompletionsImpl(code, options)),
 			projectCost: (options) => wrapPromise(() => projectCostImpl(options)),
+			trace: (options) => wrapPromise(() => traceImpl(options)),
 		},
 		close,
 	};

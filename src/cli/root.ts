@@ -5,6 +5,7 @@ import { diffCommand } from "./commands/diff.ts";
 import { evalCommand } from "./commands/eval.ts";
 import { guideCommand } from "./commands/guide.ts";
 import { hoverCommand } from "./commands/hover.ts";
+import { traceCommand } from "./commands/trace.ts";
 import { rootBase } from "./shared.ts";
 
 export const rootCommand = rootBase.pipe(
@@ -14,6 +15,7 @@ export const rootCommand = rootBase.pipe(
 		hoverCommand,
 		apiCommand,
 		evalCommand,
+		traceCommand,
 		guideCommand,
 	]),
 );

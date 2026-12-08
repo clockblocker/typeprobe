@@ -1,6 +1,6 @@
 # CLI Reference
 
-`typeprobe` ships 6 commands in a single compiled Effect v4 binary (`dist/typeprobe` / `dist/typeprobe.exe`).
+`typeprobe` ships 7 commands in a single compiled Effect v4 binary (`dist/typeprobe` / `dist/typeprobe.exe`).
 
 ## Shared Flags & Contracts
 
@@ -10,7 +10,7 @@ Every command accepts three shared flags:
 | --- | --- | --- |
 | `-p, --project <path>` | nearest `tsconfig.json` | Explicit `tsconfig.json` path or directory containing one. |
 | `-f, --format <mode>` | `compact` | `compact` (token-efficient text for humans and agents) or `json` (`effect/Schema`-validated, never truncated). |
-| `--timeout <seconds>` | `20` (`eval`/`hover`/`api`), `60` (`audit`/`diff`) | Built-in watchdog that hard-kills hung TS7 child processes and TS6 cost workers on combinatorial/union explosions (`0` = unlimited). |
+| `--timeout <seconds>` | `20` (`eval`/`hover`/`api`), `60` (`audit`/`diff`), `120` (`trace`) | Built-in watchdog that hard-kills hung TS7 child processes and TS6 cost workers on combinatorial/union explosions (`0` = unlimited). |
 
 ### Exit Codes & Errors
 
@@ -39,11 +39,12 @@ typeprobe audit package.json --readable --format json
 - **Issues always float first**: symbols with readability or `any-leak` issues appear at the top regardless of `--sort`.
 - **Auto sort & tie-breaking**: omitting `--sort` picks `cost` when `--cost` or any budget flag is active, and `source` otherwise (in compact mode, files exceeding `--top` auto-sort by `chars` descending so the biggest types surface first, while `--format json` and programmatic `Typeprobe.audit()` always keep deterministic `source` order). Under `--sort cost`, ties break by `chars` descending, `nodes` descending, then `name`.
 - **Inline size & depth metrics**: every compact symbol line shows printed chars and nesting depth — e.g. `[1 inst, 37 types | 1,356c, d3]` with `--cost`, or `[1,356c, d3]` without.
-- **Readability & `any-leak` always visible**: readability issues (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`) and `any-leak` print on every run (exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError` / `Data.Error` outer wrappers with strict validation). Passing `--readable`, `--no-any`, or `--max-*` turns each category into an independent exit-`1` gate.
+- **Readability & `any-leak` always visible**: readability issues (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`) and `any-leak` print on every run (exempts `string & {}`, branded primitives `string|number|bigint|symbol|boolean & { ... }`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError` / `Data.Error` outer wrappers with strict validation). Passing `--readable`, `--no-any`, or `--max-*` turns each category into an independent exit-`1` gate.
 - **Compact grouped & capped violation walls**: in compact text mode, repeated issues collapse with `(×N)`, huge type excerpts cap at 140 chars, and output limits to 5 inline issues per symbol and 15 gate violations — keeping noisy modules scannable in one screen while `--format json` stays lossless.
 - **Barrel re-exports & `export type` filtering**: auditing a barrel or `package.json` entrypoint (`typeprobe audit .`) follows `export { ... } from`, `export * from`, and `export * as Ns from` chains with cycle protection and deduplication. Re-exports written with `export type { Foo } from ...` filter out unexported value facets of merged value+type symbols (`const Foo` + `type Foo`).
 - **Conditional `package.json` `exports` (source-over-`dist/*.d.ts` dedup)**: passing a directory or `package.json` picks **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions (`source`, `bun`, `convex`, `development`, `import`, `default`) over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source file exists).
-- **`surface` vs `check` cost**: with `--cost`, a single shared TS6 worker runs across all audited files and each file header prints `surface: X inst, Y types` (combined exported signature cost) alongside `check: A inst, B types` (fresh-checker body diagnostics cost across all statements and initializers).
+- **`surface` vs `check` cost (`own + imported`)**: with `--cost`, a single shared TS6 worker runs across all audited files and each file header prints `surface: X inst, Y types` (combined exported signature cost) alongside `check: A inst (B own + C imported; top: dep.ts N), D types` (fresh-checker body diagnostics cost split between the file's own declarations and transitive imports, with `checkBreakdown` in JSON).
+- **Solution-style `tsconfig.json` visibility**: `--format json` records the matched referenced sub-tsconfig in `configFile` on each `AuditFile` (and `HoverResult`).
 
 ### Flags
 
@@ -98,7 +99,7 @@ typeprobe diff HEAD~1 --files src/api.ts,src/schema.ts --format json
 
 **When to use it:** Inspect the exact hover signature, metrics, instantiation cost, or cursor completions of specific symbols and expressions in real source files.
 
-Inspects one or more targets in a single warm TS7 session, always reporting structural metrics (`chars`, `nodes`, `depth`, `unionMembers`, `intersections`) and readability issues. Add `--completions` to query TS7 LSP completions at cursor positions (with optional `--contains` CI gating).
+Inspects one or more targets in a single warm TS7 session, always reporting structural metrics (`chars`, `nodes`, `depth`, `unionMembers`, `intersections`) and readability issues (with `configFile` in `--format json` showing the matched sub-tsconfig in solution-style setups). Preserves in-scope source-written aliases and source union order by default (pass `--sort-unions` for alphabetical union sorting). Add `--completions` to query TS7 LSP completions at cursor positions (with optional `--contains` CI gating).
 
 ```bash
 typeprobe hover src/api.ts:createClient src/api.ts:42:result --cost --docs
@@ -275,13 +276,48 @@ typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 
 ---
 
+## `typeprobe trace`
+
+**When to use it:** Profile whole-project TS7 check time (`--generateTrace`) to pinpoint which packages/directories, source files, and individual expressions (`file:line:col` + source snippet) dominate `tsc --noEmit` wall time — plus compiler depth/recursion limit warnings.
+
+Runs `<tsExe> --noEmit [-p tsconfig] --generateTrace <tmpDir>` under the built-in watchdog (default `120s`, auto-cleaning the temporary trace directory in `finally`), parses the TS7 trace events, pairs multi-checker `checkSourceFile` durations, maps expression/declaration byte offsets (`pos`/`end`) back to `file:line:col` + trimmed source lines (deduplicated per `(file, line)`), and summarizes any compiler depth-limit instant events.
+
+```bash
+# Profile nearest tsconfig.json (directory rollups + top 15 slowest files + top 15 hot expressions)
+typeprobe trace
+
+# Profile a specific workspace package with custom grouping and CI check-time budget
+typeprobe trace -p packages/app/tsconfig.json --top 20 --group-depth 3 --max-check-ms 2500
+
+# Machine-readable JSON output for CI dashboards or agent analysis
+typeprobe trace -p tsconfig.json --format json
+```
+
+### Smart Defaults
+
+- **Wall vs. CPU check time**: prints `wall` (`checkSourceFiles` total wall time) alongside `cpu` (sum of parallel `checkSourceFile` durations across TS7 checkers) and total checked files.
+- **Directory rollups (`--group-depth 3`)**: groups checked files by repository-relative directory prefix (e.g. `packages/app/src`) sorted by total check ms.
+- **Hotspot mapping & deduplication**: resolves TS7 `pos`/`end` byte offsets on `checkExpression`, `checkVariableDeclaration`, and `checkDeferredNode` events to `file:line:col` + source snippet, keeping the hottest span per `(file, line)`.
+- **Solution-style `tsconfig.json` hint**: if a root solution tsconfig (`"files": []` + `"references"`) checks `0` files, prints an actionable hint pointing to the referenced sub-tsconfigs to trace directly.
+
+### Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--top <N>` | `15` | Max slowest files and expression hotspots returned (`0` = all; compact directory rollups show up to 20 entries). |
+| `--group-depth <N>` | `3` | Repository-relative directory depth used for package/directory rollups. |
+| `--min-ms <N>` | `1` | Minimum check duration in ms to include an expression/declaration hotspot (default `1`ms; `0` = all). |
+| `--max-check-ms <N>` | — | CI gate: exit `1` if total wall check time (`wallCheckMs`) exceeds `N` milliseconds. |
+
+---
+
 ## `typeprobe guide`
 
 **When to use it:** Print an up-to-date CLI cheat sheet, `typeprobe/testing` snippet, or `AGENTS.md` block directly from your installed binary.
 
 | Invocation | Output |
 | --- | --- |
-| `typeprobe guide` | Intent-driven 6-command cheat sheet, **Type-Craft & Stopping Rules**, and `typeprobe/testing` summary. |
+| `typeprobe guide` | Intent-driven 7-command cheat sheet, **Type-Craft & Stopping Rules**, and `typeprobe/testing` summary. |
 | `typeprobe guide --testing` | Copy-paste `bun:test` example, CLI-vs-library guidance, and exact `typeprobe/testing` option & result shapes. |
 | `typeprobe guide --agents-md` | 3-line drop-in `AGENTS.md` snippet for coding agents. |
 

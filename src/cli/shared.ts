@@ -4,6 +4,7 @@ import type { OutputFormat } from "../schema.ts";
 
 export const DEFAULT_FAST_TIMEOUT_SECONDS = 20;
 export const DEFAULT_BATCH_TIMEOUT_SECONDS = 60;
+export const DEFAULT_TRACE_TIMEOUT_SECONDS = 120;
 
 export function resolveTimeoutMs(
 	overrideSeconds: number | undefined,
@@ -31,7 +32,7 @@ export const sharedFlags = {
 	timeout: Flag.Int("timeout").pipe(
 		Flag.optional,
 		Flag.withDescription(
-			"Watchdog timeout in seconds (0 = unlimited; default: 20s for eval/hover/api, 60s for audit/diff).",
+			"Watchdog timeout in seconds (0 = unlimited; default: 20s for eval/hover/api, 60s for audit/diff, 120s for trace).",
 		),
 	),
 };

@@ -166,6 +166,7 @@ export function createTs6CostSession(): Ts6CostSession {
 					project: options?.project,
 					includeCombined: options?.includeCombined,
 					includeCheck: options?.includeCheck,
+					includeCheckBreakdown: options?.includeCheckBreakdown,
 					virtualFiles: options?.virtualFiles,
 					isolated: options?.isolated,
 				},

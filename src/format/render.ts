@@ -9,6 +9,7 @@ import type {
 	HoverOutput,
 	HoverResult,
 	ReadabilityIssue,
+	TraceOutput,
 } from "../schema.ts";
 
 export const DEFAULT_MAX_CHARS = 4000;
@@ -308,9 +309,20 @@ export function renderAuditCompact(
 			);
 		}
 		if (f.checkCost) {
-			headerParts.push(
-				`check: ${fmtNum(f.checkCost.instantiations)} inst, ${fmtNum(f.checkCost.types)} types`,
-			);
+			if (f.checkBreakdown && f.checkBreakdown.imported.instantiations > 0) {
+				const topDeps = f.checkBreakdown.topImported
+					.slice(0, 2)
+					.map((d) => `${path.basename(d.file)} ${fmtNum(d.instantiations)}`)
+					.join(", ");
+				const topNote = topDeps ? `; top: ${topDeps}` : "";
+				headerParts.push(
+					`check: ${fmtNum(f.checkCost.instantiations)} inst (${fmtNum(f.checkBreakdown.own.instantiations)} own + ${fmtNum(f.checkBreakdown.imported.instantiations)} imported${topNote}), ${fmtNum(f.checkCost.types)} types`,
+				);
+			} else {
+				headerParts.push(
+					`check: ${fmtNum(f.checkCost.instantiations)} inst, ${fmtNum(f.checkCost.types)} types`,
+				);
+			}
 		}
 		const header = `## ${relPath(f.file)} (${headerParts.join(" | ")})`;
 
@@ -645,4 +657,76 @@ export function renderCompletionsCompact(
 	}
 
 	return blocks.join("\n\n");
+}
+
+function fmtMs(ms: number): string {
+	return `${ms.toLocaleString("en-US", { maximumFractionDigits: 1 })}ms`;
+}
+
+export function renderTraceCompact(
+	output: TraceOutput,
+	options: { readonly maxCheckMs?: number } = {},
+): string {
+	const sections: string[] = [];
+	const header = `# TS7 Typecheck Trace (${relPath(output.project)} | wall ${fmtMs(output.wallCheckMs)} | cpu ${fmtMs(output.cpuCheckMs)} | ${fmtNum(output.totalFiles)} files)`;
+	const topLines = [header];
+
+	if (output.limitEvents.length > 0) {
+		const summary = output.limitEvents.map((e) => `${e.name} ×${fmtNum(e.count)}`).join(", ");
+		topLines.push(`! limit events: ${summary}`);
+	}
+	if (output.hint) {
+		topLines.push(`Hint: ${output.hint}`);
+	}
+	sections.push(topLines.join("\n"));
+
+	if (output.directories.length > 0) {
+		const dirLines = [`## Directories (depth ${output.groupDepth})`];
+		for (const d of output.directories.slice(0, 20)) {
+			dirLines.push(
+				`- ${d.directory}: ${fmtMs(d.ms)} (${d.percent.toFixed(1)}%, ${d.fileCount} file${d.fileCount === 1 ? "" : "s"})`,
+			);
+		}
+		if (output.directories.length > 20) {
+			dirLines.push(`  … and ${output.directories.length - 20} more directories`);
+		}
+		sections.push(dirLines.join("\n"));
+	}
+
+	if (output.files.length > 0) {
+		const fLines = [`## Slowest Files (${output.files.length}/${fmtNum(output.totalFiles)})`];
+		for (const f of output.files) {
+			fLines.push(`- ${f.file}: ${fmtMs(f.ms)} (${f.percent.toFixed(1)}%)`);
+		}
+		if (output.files.length < output.totalFiles) {
+			fLines.push(
+				`  … and ${fmtNum(output.totalFiles - output.files.length)} more files (pass --top 0 for all)`,
+			);
+		}
+		sections.push(fLines.join("\n"));
+	}
+
+	if (output.hotspots.length > 0) {
+		const hLines = [
+			`## Hot Expressions & Declarations (${output.hotspots.length}/${fmtNum(output.totalHotspots)})`,
+		];
+		for (const h of output.hotspots) {
+			const snip = h.snippet ? `: ${h.snippet}` : "";
+			hLines.push(`- ${h.file}:${h.line}:${h.column} [${h.event}, ${fmtMs(h.ms)}]${snip}`);
+		}
+		if (output.hotspots.length < output.totalHotspots) {
+			hLines.push(
+				`  … and ${fmtNum(output.totalHotspots - output.hotspots.length)} more hotspots (pass --top 0 for all)`,
+			);
+		}
+		sections.push(hLines.join("\n"));
+	}
+
+	if (!output.passed && options.maxCheckMs !== undefined) {
+		sections.push(
+			`FAILED: --max-check-ms gate (wall ${fmtMs(output.wallCheckMs)} > ${fmtMs(options.maxCheckMs)})`,
+		);
+	}
+
+	return sections.join("\n\n");
 }

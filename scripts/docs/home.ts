@@ -209,6 +209,21 @@ const CLI_PREVIEWS: readonly CliPreview[] = [
 		],
 	},
 	{
+		id: "trace",
+		name: "trace",
+		desc: "Wraps TS7 <code>--generateTrace</code> into directory rollups, slowest files, hot <code>file:line:col</code> expressions with snippets, and depth-limit counts.",
+		cmd: "typeprobe trace -p tsconfig.json --top 15",
+		lines: [
+			'<span class="o-head"># TS7 Typecheck Trace (tsconfig.json | wall 337.6ms | cpu 835.2ms | 46 files)</span>',
+			'<span class="o-warn">! limit events:</span> typeRelatedToDiscriminatedType_DepthLimit &times;1',
+			'<span class="o-head">## Directories (depth 3)</span>',
+			'- <span class="o-head">src/services</span>: 171.7ms (20.6%, 1 file)',
+			'- <span class="o-head">src/core</span>: 164.3ms (19.7%, 11 files)',
+			'<span class="o-head">## Hot Expressions &amp; Declarations (15/30)</span>',
+			'- <span class="o-head">src/services/Typeprobe.ts:1174:23</span> <span class="o-dim">[checkExpression, 89.4ms]</span>: <span class="o-type">Effect.gen(function* () { ... })</span>',
+		],
+	},
+	{
 		id: "guide",
 		name: "guide",
 		desc: "Emit the 3-line <code>AGENTS.md</code> block (synced directly from <code>src/guide-snippets.ts</code>), full CLI cheat sheet, or <code>--testing</code> reference.",
@@ -250,9 +265,14 @@ const COMMAND_CARDS: readonly CommandCard[] = [
 		desc: "Inspect symbols, exact VS Code LSP tooltips (--verbosity 0|1|2), or cursor completions in a single warm TS7 session.",
 	},
 	{
+		sub: "trace",
+		href: "./cli.html#typeprobe-trace",
+		desc: "Profile whole-project TS7 check time (--generateTrace) into directory rollups, slowest files, hot file:line:col expressions, and depth limits.",
+	},
+	{
 		sub: "guide",
 		href: "./cli.html#typeprobe-guide",
-		desc: "Print the 6-command cheat sheet, Type-Craft stopping rules, testing reference (--testing), or AGENTS.md block (--agents-md).",
+		desc: "Print the 7-command cheat sheet, Type-Craft stopping rules, testing reference (--testing), or AGENTS.md block (--agents-md).",
 	},
 ];
 
@@ -357,8 +377,8 @@ function renderCommandsSection(): string {
 
 	return [
 		'<section class="home-section">',
-		'<h2 id="the-6-commands">The 6 Commands<a class="heading-anchor" href="#the-6-commands" aria-label="Link to The 6 Commands">#</a></h2>',
-		"<p>Six commands in one standalone Effect v4 binary, sharing a warm TS7 engine and a built-in <code>--timeout</code> watchdog (<code>20s</code> fast / <code>60s</code> batch). Tabs show real compact output:</p>",
+		'<h2 id="the-7-commands">The 7 Commands<a class="heading-anchor" href="#the-7-commands" aria-label="Link to The 7 Commands">#</a></h2>',
+		"<p>Seven commands in one standalone Effect v4 binary, sharing a warm TS7 engine and a built-in <code>--timeout</code> watchdog (<code>20s</code> fast / <code>60s</code> batch / <code>120s</code> trace). Tabs show real compact output:</p>",
 		renderCliExplorer(),
 		`<div class="cmd-grid">${cmdCards}</div>`,
 		"</section>",
@@ -381,7 +401,7 @@ function renderDocsSection(): string {
 
 export function getHomeSectionReplacements(): Readonly<Record<string, string>> {
 	return {
-		"the-6-commands": renderCommandsSection(),
+		"the-7-commands": renderCommandsSection(),
 		"evidence-roi": renderEvidenceSection(),
 		documentation: renderDocsSection(),
 	};

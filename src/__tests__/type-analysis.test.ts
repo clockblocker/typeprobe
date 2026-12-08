@@ -6,6 +6,7 @@ import { nearbyCandidates } from "../core/candidates.ts";
 import { resolveAuditInputs } from "../core/entrypoints.ts";
 import { parseTargetArg } from "../core/target.ts";
 import { resolveTextColumn } from "../core/text-target.ts";
+import { parseTs7TraceEvents, type RawTraceEvent } from "../core/ts7-trace.ts";
 import {
 	computeTypeMetrics,
 	DEFAULT_UTILITY_TYPES,
@@ -14,8 +15,8 @@ import {
 	sortUnionMembers,
 	typeReadabilityIssues,
 } from "../core/type-analysis.ts";
-import { renderAuditCompact, renderDiffCompact } from "../format/render.ts";
-import type { AuditOutput, DiffOutput, ReadabilityIssue } from "../schema.ts";
+import { renderAuditCompact, renderDiffCompact, renderTraceCompact } from "../format/render.ts";
+import type { AuditOutput, DiffOutput, ReadabilityIssue, TraceOutput } from "../schema.ts";
 
 describe("typeReadabilityIssues", () => {
 	test("flags unresolved utility types, catches generic Omit/Pick in return positions, and keeps parameter/alias exemptions", () => {
@@ -159,7 +160,7 @@ describe("typeReadabilityIssues", () => {
 		expect(typeReadabilityIssues("Readonly<User>")[0]!.rule).toBe("utility-type");
 	});
 
-	test("flags object intersections while allowing string & {} and allowlist", () => {
+	test("flags object intersections while allowing string & {}, branded primitives, and allowlist", () => {
 		const issues = typeReadabilityIssues("User & { id: string; }");
 		expect(issues).toHaveLength(1);
 		expect(issues[0]!.rule).toBe("object-intersection");
@@ -169,10 +170,47 @@ describe("typeReadabilityIssues", () => {
 		expect(typeReadabilityIssues("string & {}")).toEqual([]);
 		expect(typeReadabilityIssues("number & {}")).toEqual([]);
 
-		// Allowlist suppresses exact fragment
+		// Branded primitives (nominal tags on primitive types) -> allowed
 		expect(
-			typeReadabilityIssues('string & { readonly __brand: "UserId"; }', {
-				allow: ['string & { readonly __brand: "UserId"; }'],
+			typeReadabilityIssues(
+				"string & { readonly __pendingEntryIdBrand?: unique symbol; readonly __language?: L; }",
+			),
+		).toEqual([]);
+		expect(typeReadabilityIssues('string & { readonly __brand: "UserId"; }')).toEqual([]);
+		expect(typeReadabilityIssues('number & { readonly __brand: "Meters"; }')).toEqual([]);
+		expect(typeReadabilityIssues('bigint & { readonly __brand: "NanoId"; }')).toEqual([]);
+		expect(typeReadabilityIssues('symbol & { readonly __brand: "Tag"; }')).toEqual([]);
+		expect(typeReadabilityIssues('boolean & { readonly __brand: "Flag"; }')).toEqual([]);
+		expect(
+			typeReadabilityIssues("string & { readonly __a: 1; } & { readonly __b: 2; }"),
+		).toEqual([]);
+		expect(typeReadabilityIssues('(string & { readonly __brand: "Id"; }) | null')).toEqual([]);
+
+		// Non-primitive intersections & nested leaks inside brand property values are STILL flagged
+		expect(typeReadabilityIssues("{ a: string; } & { b: number; }")[0]!.rule).toBe(
+			"object-intersection",
+		);
+		expect(typeReadabilityIssues("string & User & { extra: number; }")[0]!.rule).toBe(
+			"object-intersection",
+		);
+		const nestedInter = typeReadabilityIssues(
+			"string & { readonly __meta: User & { extra: number; }; }",
+		);
+		expect(nestedInter).toHaveLength(1);
+		expect(nestedInter[0]!.rule).toBe("object-intersection");
+		expect(nestedInter[0]!.text).toBe("User & { extra: number; }");
+
+		const nestedUtility = typeReadabilityIssues(
+			'string & { readonly __meta: Omit<User, "id">; }',
+		);
+		expect(nestedUtility).toHaveLength(1);
+		expect(nestedUtility[0]!.rule).toBe("utility-type");
+		expect(nestedUtility[0]!.text).toBe('Omit<User, "id">');
+
+		// Allowlist suppresses exact fragment on object intersections
+		expect(
+			typeReadabilityIssues("User & { readonly __extra: string; }", {
+				allow: ["User & { readonly __extra: string; }"],
 			}),
 		).toEqual([]);
 	});
@@ -588,5 +626,193 @@ describe("target parsing, text targets, candidates, and package entrypoints", ()
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("parseTs7TraceEvents & renderTraceCompact", () => {
+	test("pairs multi-checker checkSourceFile events, rolls up directories, maps hotspots with same-line dedup, and renders compact output", () => {
+		const baseDir = path.resolve("/repo");
+		const slowFile = path.join(baseDir, "packages", "a", "src", "slow.ts");
+		const fastFile = path.join(baseDir, "packages", "a", "src", "fast.ts");
+		const otherFile = path.join(baseDir, "packages", "b", "src", "other.ts");
+		const slowSource = [
+			"export const a = 1;",
+			"export const heavy = computeBigUnion(input);",
+			"export const b = 2;",
+		].join("\n");
+		const line2Start = slowSource.indexOf("export const heavy");
+		const exprStart = slowSource.indexOf("computeBigUnion");
+
+		const events: RawTraceEvent[] = [
+			{ pid: 1, tid: 1, ph: "B", name: "checkSourceFiles", ts: 1_000 },
+			// Checker 1 checks slow.ts (90ms) and fast.ts (30ms)
+			{
+				pid: 1,
+				tid: 1,
+				ph: "B",
+				name: "checkSourceFile",
+				ts: 2_000,
+				args: { path: slowFile },
+			},
+			// Nested declaration (wider span) + inner expression (tighter span, >=95% dur) on line 2
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkVariableDeclaration",
+				ts: 3_000,
+				dur: 50_000,
+				args: { path: slowFile, pos: line2Start, end: line2Start + 44 },
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 3_100,
+				dur: 49_000,
+				args: { path: slowFile, pos: exprStart, end: exprStart + 22 },
+			},
+			// Below minMs threshold -> filtered out
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 55_000,
+				dur: 500,
+				args: { path: slowFile, pos: 0, end: 18 },
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "I",
+				name: "typeRelatedToDiscriminatedType_DepthLimit",
+				ts: 60_000,
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "I",
+				name: "typeRelatedToDiscriminatedType_DepthLimit",
+				ts: 61_000,
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "E",
+				name: "checkSourceFile",
+				ts: 92_000,
+				args: { path: slowFile },
+			},
+			// Checker 2 runs in parallel on other.ts (60ms)
+			{
+				pid: 1,
+				tid: 2,
+				ph: "B",
+				name: "checkSourceFile",
+				ts: 10_000,
+				args: { path: otherFile },
+			},
+			{
+				pid: 1,
+				tid: 2,
+				ph: "E",
+				name: "checkSourceFile",
+				ts: 70_000,
+				args: { path: otherFile },
+			},
+			// Checker 1 checks fast.ts (30ms)
+			{
+				pid: 1,
+				tid: 1,
+				ph: "B",
+				name: "checkSourceFile",
+				ts: 92_000,
+				args: { path: fastFile },
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "E",
+				name: "checkSourceFile",
+				ts: 122_000,
+				args: { path: fastFile },
+			},
+			{ pid: 1, tid: 1, ph: "E", name: "checkSourceFiles", ts: 121_000 },
+		];
+
+		const parsed = parseTs7TraceEvents(events, {
+			baseDir,
+			groupDepth: 2,
+			top: 10,
+			minMs: 1,
+			readFile: (p) => (p === slowFile ? slowSource : undefined),
+		});
+
+		expect(parsed.wallCheckMs).toBe(120);
+		expect(parsed.cpuCheckMs).toBe(180);
+		expect(parsed.totalFiles).toBe(3);
+		expect(parsed.directories).toEqual([
+			{ directory: "packages/a", ms: 120, percent: 66.7, fileCount: 2 },
+			{ directory: "packages/b", ms: 60, percent: 33.3, fileCount: 1 },
+		]);
+		expect(parsed.files.map((f) => f.file)).toEqual([
+			"packages/a/src/slow.ts",
+			"packages/b/src/other.ts",
+			"packages/a/src/fast.ts",
+		]);
+		// Same-line dedup prefers tighter checkExpression span at >=95% duration
+		expect(parsed.hotspots).toHaveLength(1);
+		expect(parsed.hotspots[0]).toEqual({
+			file: "packages/a/src/slow.ts",
+			line: 2,
+			column: exprStart - line2Start + 1,
+			event: "checkExpression",
+			ms: 49,
+			snippet: "export const heavy = computeBigUnion(input);",
+		});
+		expect(parsed.limitEvents).toEqual([
+			{ name: "typeRelatedToDiscriminatedType_DepthLimit", count: 2 },
+		]);
+
+		// Depth 3 groups by packages/a/src and packages/b/src
+		const depth3 = parseTs7TraceEvents(events, {
+			baseDir,
+			groupDepth: 3,
+			top: 10,
+			minMs: 1,
+			readFile: () => undefined,
+		});
+		expect(depth3.directories.map((d) => d.directory)).toEqual([
+			"packages/a/src",
+			"packages/b/src",
+		]);
+
+		// Compact rendering includes limits, rollups, hotspots, hint, and --max-check-ms failure line
+		const traceOut: TraceOutput = {
+			compiler: { name: "typescript", version: "7.0.2", exePath: "tsc", source: "project" },
+			project: path.join(baseDir, "tsconfig.json"),
+			groupDepth: 2,
+			wallCheckMs: parsed.wallCheckMs,
+			cpuCheckMs: parsed.cpuCheckMs,
+			totalFiles: parsed.totalFiles,
+			totalHotspots: parsed.totalHotspots,
+			directories: parsed.directories,
+			files: parsed.files,
+			hotspots: parsed.hotspots,
+			limitEvents: parsed.limitEvents,
+			hint: "Solution-style hint example",
+			passed: false,
+		};
+		const compact = renderTraceCompact(traceOut, { maxCheckMs: 50 });
+		expect(compact).toContain("wall 120ms | cpu 180ms | 3 files");
+		expect(compact).toContain("! limit events: typeRelatedToDiscriminatedType_DepthLimit ×2");
+		expect(compact).toContain("Hint: Solution-style hint example");
+		expect(compact).toContain("packages/a: 120ms (66.7%, 2 files)");
+		expect(compact).toContain(
+			"packages/a/src/slow.ts:2:22 [checkExpression, 49ms]: export const heavy = computeBigUnion(input);",
+		);
+		expect(compact).toContain("FAILED: --max-check-ms gate (wall 120ms > 50ms)");
 	});
 });

@@ -39,6 +39,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(res.stdout).toContain("typeprobe hover");
 		expect(res.stdout).toContain("typeprobe api");
 		expect(res.stdout).toContain("typeprobe eval");
+		expect(res.stdout).toContain("typeprobe trace");
 		expect(res.stdout).toContain("--full-project");
 		expect(res.stdout).toContain("--timeout");
 		expect(res.stdout).toContain("Data.TaggedError");
@@ -55,6 +56,8 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(testing.stdout).toContain("Portability Rule");
 		expect(testing.stdout).toContain("combinedCost");
 		expect(testing.stdout).toContain("checkCost");
+		expect(testing.stdout).toContain("checkBreakdown");
+		expect(testing.stdout).toContain("Typeprobe.trace");
 		expect(testing.stdout).toContain("typeprobe api typeprobe");
 
 		const agentsMd = runCli(["guide", "--agents-md"]);
@@ -1538,6 +1541,298 @@ describe("typeprobe v5 Effect CLI", () => {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	}, 25_000);
+
+	test("branded primitives exempt, trace profiles TS7 check time, audit --cost splits own vs imported, and solution tsconfig surfaces configFile + diff", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-trace-sol-"));
+		const git = (...args: string[]) => {
+			const p = Bun.spawnSync(["git", ...args], {
+				cwd: tmpDir,
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			if (p.exitCode !== 0) {
+				throw new Error(`git ${args.join(" ")} failed: ${p.stderr.toString()}`);
+			}
+		};
+		try {
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.mkdirSync(path.join(tmpDir, "test"), { recursive: true });
+			git("init");
+			git("config", "user.name", "Test");
+			git("config", "user.email", "test@example.com");
+
+			// Solution-style root tsconfig referencing tsconfig.src.json and tsconfig.test.json
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					files: [],
+					references: [{ path: "./tsconfig.src.json" }, { path: "./tsconfig.test.json" }],
+				}),
+			);
+			const baseOpts = {
+				target: "ES2024",
+				module: "ESNext",
+				moduleResolution: "Bundler",
+				strict: true,
+				noEmit: true,
+				allowImportingTsExtensions: true,
+			};
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.src.json"),
+				JSON.stringify({ compilerOptions: baseOpts, include: ["src/**/*.ts"] }),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.test.json"),
+				JSON.stringify({ compilerOptions: baseOpts, include: ["test/**/*.ts"] }),
+			);
+
+			// Branded primitives file + expensive dependency + consumer + test file
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "brands.ts"),
+				[
+					"export type PendingEntryId<L extends string> = string & {",
+					"\treadonly __pendingEntryIdBrand?: unique symbol;",
+					"\treadonly __language?: L;",
+					"};",
+					'export type Meters = number & { readonly __unit: "m"; };',
+					"export interface User { readonly id: string; }",
+					"export type BadObjectIntersection = User & { readonly extra: number; };",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "heavy-dep.ts"),
+				[
+					"type BuildTuple<N extends number, Acc extends unknown[] = []> =",
+					"\tAcc['length'] extends N ? Acc : BuildTuple<N, [...Acc, Acc['length']]>;",
+					"type DeepBox<T, D extends unknown[]> =",
+					"\tD extends [unknown, ...infer Rest] ? { readonly inner: DeepBox<T, Rest> } : { readonly leaf: T };",
+					"export function makeHeavy<T>(value: T): DeepBox<T, BuildTuple<18>> {",
+					"\treturn value as never;",
+					"}",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "consumer.ts"),
+				[
+					'import { makeHeavy } from "./heavy-dep.ts";',
+					"export function runConsumer(): unknown {",
+					'\tconst box = makeHeavy("hello");',
+					"\treturn box.inner.inner;",
+					"}",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "test", "spec.ts"),
+				"export const specVersion: number = 1;\n",
+			);
+
+			git("add", ".");
+			git("commit", "-m", "initial");
+
+			// 1. Branded primitives are exempt while object intersections are still flagged
+			const brandsAudit = runCli(
+				[
+					"audit",
+					path.join(tmpDir, "src", "brands.ts"),
+					"-p",
+					path.join(tmpDir, "tsconfig.src.json"),
+					"--readable",
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(brandsAudit.exitCode).toBe(1);
+			const brandsJson = JSON.parse(brandsAudit.stdout) as {
+				files: Array<{
+					configFile?: string;
+					symbols: Array<{ name: string; issues: Array<{ rule: string }> }>;
+				}>;
+			};
+			expect(brandsJson.files[0]!.configFile?.replace(/\\/g, "/")).toContain(
+				"tsconfig.src.json",
+			);
+			const byName = new Map(brandsJson.files[0]!.symbols.map((s) => [s.name, s.issues]));
+			expect(byName.get("PendingEntryId")).toEqual([]);
+			expect(byName.get("Meters")).toEqual([]);
+			expect(byName.get("BadObjectIntersection")?.[0]?.rule).toBe("object-intersection");
+
+			// 2. audit --cost breaks check cost into own + imported (with topImported naming heavy-dep.ts)
+			const consumerAuditJsonRes = runCli(
+				[
+					"audit",
+					path.join(tmpDir, "src", "consumer.ts"),
+					"-p",
+					path.join(tmpDir, "tsconfig.src.json"),
+					"--cost",
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(consumerAuditJsonRes.exitCode).toBe(0);
+			const consumerJson = JSON.parse(consumerAuditJsonRes.stdout) as {
+				files: Array<{
+					checkCost?: { instantiations: number; types: number };
+					checkBreakdown?: {
+						own: { instantiations: number; types: number };
+						imported: { instantiations: number; types: number };
+						topImported: Array<{ file: string; instantiations: number; types: number }>;
+					};
+				}>;
+			};
+			const cFile = consumerJson.files[0]!;
+			expect(cFile.checkCost).toBeDefined();
+			expect(cFile.checkBreakdown).toBeDefined();
+			expect(cFile.checkBreakdown!.imported.instantiations).toBeGreaterThan(0);
+			expect(
+				cFile.checkBreakdown!.own.instantiations +
+					cFile.checkBreakdown!.imported.instantiations,
+			).toBe(cFile.checkCost!.instantiations);
+			expect(
+				cFile.checkBreakdown!.topImported.some((t) =>
+					t.file.replace(/\\/g, "/").endsWith("heavy-dep.ts"),
+				),
+			).toBe(true);
+
+			const consumerAuditCompact = runCli(
+				[
+					"audit",
+					path.join(tmpDir, "src", "consumer.ts"),
+					"-p",
+					path.join(tmpDir, "tsconfig.src.json"),
+					"--cost",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(consumerAuditCompact.exitCode).toBe(0);
+			expect(consumerAuditCompact.stdout).toContain("own +");
+			expect(consumerAuditCompact.stdout).toContain("imported; top:");
+			expect(consumerAuditCompact.stdout).toContain("heavy-dep.ts");
+
+			// 3. typeprobe trace profiles tsconfig.src.json (JSON + compact + --max-check-ms gate) and prints hint on solution tsconfig
+			const traceJsonRes = runCli(
+				[
+					"trace",
+					"-p",
+					path.join(tmpDir, "tsconfig.src.json"),
+					"--top",
+					"5",
+					"--min-ms",
+					"0",
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(traceJsonRes.exitCode).toBe(0);
+			const traceJson = JSON.parse(traceJsonRes.stdout) as {
+				wallCheckMs: number;
+				cpuCheckMs: number;
+				totalFiles: number;
+				directories: Array<{ directory: string; fileCount: number }>;
+				files: Array<{ file: string; ms: number }>;
+				passed: boolean;
+			};
+			expect(traceJson.passed).toBe(true);
+			expect(traceJson.totalFiles).toBeGreaterThanOrEqual(3);
+			expect(traceJson.directories.some((d) => d.directory === "src")).toBe(true);
+			expect(traceJson.files.some((f) => f.file.endsWith("consumer.ts"))).toBe(true);
+
+			const traceCompact = runCli(
+				["trace", "-p", path.join(tmpDir, "tsconfig.src.json"), "--top", "5"],
+				{ cwd: tmpDir },
+			);
+			expect(traceCompact.exitCode).toBe(0);
+			expect(traceCompact.stdout).toContain("# TS7 Typecheck Trace");
+			expect(traceCompact.stdout).toContain("## Directories");
+			expect(traceCompact.stdout).toContain("## Slowest Files");
+
+			// --max-check-ms 0 fails when wallCheckMs > 0
+			if (traceJson.wallCheckMs > 0) {
+				const traceFail = runCli(
+					["trace", "-p", path.join(tmpDir, "tsconfig.src.json"), "--max-check-ms", "0"],
+					{ cwd: tmpDir },
+				);
+				expect(traceFail.exitCode).toBe(1);
+				expect(traceFail.stdout).toContain("FAILED: --max-check-ms gate");
+			}
+
+			// Root solution-style tsconfig ("files": [], "references": [...]) emits actionable hint
+			const solTrace = runCli(
+				["trace", "-p", path.join(tmpDir, "tsconfig.json"), "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(solTrace.exitCode).toBe(0);
+			const solTraceJson = JSON.parse(solTrace.stdout) as {
+				totalFiles: number;
+				hint?: string;
+			};
+			expect(solTraceJson.totalFiles).toBe(0);
+			expect(solTraceJson.hint).toContain("solution-style");
+			expect(solTraceJson.hint).toContain("tsconfig.src.json");
+
+			// 4. Solution-style tsconfig surfaces matched sub-tsconfig configFile on hover & works seamlessly in diff
+			const hoverSol = runCli(
+				[
+					"hover",
+					`${path.join(tmpDir, "src", "consumer.ts")}:runConsumer`,
+					`${path.join(tmpDir, "test", "spec.ts")}:specVersion`,
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(hoverSol.exitCode).toBe(0);
+			const hoverSolJson = JSON.parse(hoverSol.stdout) as {
+				results: Array<{ name?: string; configFile?: string }>;
+			};
+			expect(hoverSolJson.results[0]!.configFile?.replace(/\\/g, "/")).toContain(
+				"tsconfig.src.json",
+			);
+			expect(hoverSolJson.results[1]!.configFile?.replace(/\\/g, "/")).toContain(
+				"tsconfig.test.json",
+			);
+
+			// Modify files across both referenced sub-tsconfigs and verify diff HEAD works cleanly
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "consumer.ts"),
+				[
+					'import { makeHeavy } from "./heavy-dep.ts";',
+					"export function runConsumer(): string {",
+					'\tconst box = makeHeavy("hello");',
+					"\treturn String(box.inner.inner);",
+					"}",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "test", "spec.ts"),
+				'export const specVersion: string = "2";\n',
+			);
+			const solDiff = runCli(
+				["diff", "HEAD", "-p", path.join(tmpDir, "tsconfig.json"), "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(solDiff.exitCode).toBe(0);
+			const solDiffJson = JSON.parse(solDiff.stdout) as {
+				changes: Array<{ file: string; name: string; kind: string }>;
+			};
+			expect(
+				solDiffJson.changes.some((c) => c.name === "runConsumer" && c.kind === "changed"),
+			).toBe(true);
+			expect(
+				solDiffJson.changes.some((c) => c.name === "specVersion" && c.kind === "changed"),
+			).toBe(true);
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 30_000);
 
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";

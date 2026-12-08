@@ -13,6 +13,13 @@ export { resolveTextColumn, type TextTarget } from "./core/text-target.ts";
 export { resolveTs7Executable, runTs7ExtendedDiagnostics } from "./core/ts7-exe.ts";
 export { type HoverVerbosityLevel, queryTs7LspHover } from "./core/ts7-lsp.ts";
 export {
+	type ParsedTs7Trace,
+	type ParseTs7TraceOptions,
+	parseTs7TraceEvents,
+	type RawTraceEvent,
+	runTs7Trace,
+} from "./core/ts7-trace.ts";
+export {
 	computeTypeMetrics,
 	DEFAULT_UTILITY_TYPES,
 	hasAnyLeak,
@@ -50,6 +57,7 @@ export {
 	type HoverCommandOptions,
 	makeTypeprobeService,
 	type TargetCompletionsOptions,
+	type TraceOptions,
 	Typeprobe,
 	TypeprobeLive,
 	type TypeprobeShape,

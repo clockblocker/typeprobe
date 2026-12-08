@@ -461,6 +461,47 @@ function readonlyPartStartOffset(
 	return tokens[s]!.start;
 }
 
+function isPrimitiveKeywordPart(tokens: readonly Token[], start: number, end: number): boolean {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (e !== s + 1) return false;
+	const k = tokens[s]!.kind;
+	return (
+		k === SyntaxKind.StringKeyword ||
+		k === SyntaxKind.NumberKeyword ||
+		k === SyntaxKind.BigIntKeyword ||
+		k === SyntaxKind.SymbolKeyword ||
+		k === SyntaxKind.BooleanKeyword
+	);
+}
+
+function isObjectLiteralPart(tokens: readonly Token[], start: number, end: number): boolean {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (s >= e || tokens[s]!.kind !== SyntaxKind.OpenBraceToken) return false;
+	return findMatchingClose(tokens, s) === e - 1;
+}
+
+/**
+ * Exempt branded primitives (`string & { readonly __brand?: unique symbol; ... }`,
+ * `number & { ... }`, `bigint & { ... }`, `symbol & { ... }`, `boolean & { ... }`)
+ * because primitive branding requires an intersection and cannot be flattened into
+ * an object type. Nested leaks inside brand property values are still checked recursively.
+ */
+function isPrimitiveBrandIntersection(
+	tokens: readonly Token[],
+	parts: ReadonlyArray<readonly [number, number]>,
+): boolean {
+	if (parts.length < 2) return false;
+	let primitiveCount = 0;
+	for (const [pS, pE] of parts) {
+		if (isPrimitiveKeywordPart(tokens, pS, pE)) {
+			primitiveCount++;
+		} else if (!isObjectLiteralPart(tokens, pS, pE)) {
+			return false;
+		}
+	}
+	return primitiveCount === 1;
+}
+
 function isEffectTaggedErrorIntersection(
 	tokens: readonly Token[],
 	parts: ReadonlyArray<readonly [number, number]>,
@@ -815,7 +856,11 @@ export function typeReadabilityIssues(
 			const clauses = splitAtSeparators(tokens, start, end);
 			for (const [cStart, cEnd] of clauses) {
 				const parts = splitTopLevel(tokens, cStart, cEnd, SyntaxKind.AmpersandToken);
-				if (parts.length >= 2 && !isEffectTaggedErrorIntersection(tokens, parts)) {
+				if (
+					parts.length >= 2 &&
+					!isEffectTaggedErrorIntersection(tokens, parts) &&
+					!isPrimitiveBrandIntersection(tokens, parts)
+				) {
 					const firstTok = tokens[cStart];
 					const lastTok = tokens[cEnd - 1];
 					if (

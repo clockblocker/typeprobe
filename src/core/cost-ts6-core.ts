@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import type * as TS6 from "typescript6";
 import { CompilerError } from "../errors.ts";
-import type { TypeCost } from "../schema.ts";
+import type { CheckCostBreakdown, ImportedCostItem, TypeCost } from "../schema.ts";
 
 /**
  * Core TypeScript 6 deterministic fresh-checker instantiation counter.
@@ -23,6 +23,7 @@ export interface CostMeasureCoreOptions {
 	readonly project?: string;
 	readonly includeCombined?: boolean;
 	readonly includeCheck?: boolean;
+	readonly includeCheckBreakdown?: boolean;
 	readonly virtualFiles?: Readonly<Record<string, string>>;
 	readonly isolated?: boolean;
 }
@@ -31,6 +32,7 @@ export interface CostMeasureResult {
 	readonly costs: TypeCost[];
 	readonly combined?: TypeCost;
 	readonly checkCost?: TypeCost;
+	readonly checkBreakdown?: CheckCostBreakdown;
 }
 
 type Ts6Module = typeof TS6;
@@ -548,6 +550,7 @@ export async function measureTs6PositionCostsDirect(
 	}
 
 	let checkCost: TypeCost | undefined;
+	let checkBreakdown: CheckCostBreakdown | undefined;
 	if (options?.includeCheck) {
 		const checkFiles = [
 			...new Set([
@@ -570,12 +573,194 @@ export async function measureTs6PositionCostsDirect(
 			types: checker.getTypeCount() - startTypes,
 			compiler: compilerLabel,
 		};
+
+		if (options.includeCheckBreakdown && checkCost.instantiations > 0) {
+			const normFileKey = (p: string): string => {
+				const resolved = path.resolve(p).replace(/\\/g, "/");
+				return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+			};
+			const checkFileSet = new Set(checkFiles.map((sf) => normFileKey(sf.fileName)));
+			const warmChecker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
+
+			// Collect `Ns.Member` references so namespace imports only warm members actually referenced by checkFiles
+			const referencedNsMembers = new Map<string, Set<string>>();
+			const collectNsRefs = (node: TS6.Node): void => {
+				if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+					const set = referencedNsMembers.get(node.expression.text) ?? new Set<string>();
+					set.add(node.name.text);
+					referencedNsMembers.set(node.expression.text, set);
+				} else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left)) {
+					const set = referencedNsMembers.get(node.left.text) ?? new Set<string>();
+					set.add(node.right.text);
+					referencedNsMembers.set(node.left.text, set);
+				}
+				ts.forEachChild(node, collectNsRefs);
+			};
+			for (const sf of checkFiles) collectNsRefs(sf);
+
+			type WarmTask =
+				| { readonly kind: "binding"; readonly node: TS6.Node }
+				| { readonly kind: "symbol"; readonly sym: TS6.Symbol; readonly loc: TS6.Node };
+
+			const tasksByDepFile = new Map<string, WarmTask[]>();
+			const isLibOrSelf = (fileName: string): boolean =>
+				fileName.startsWith(VIRTUAL_LIB_DIR) ||
+				/[/\\]lib(\.[^/\\]+)?\.d\.ts$/i.test(fileName) ||
+				checkFileSet.has(normFileKey(fileName));
+
+			const resolveTargetFile = (
+				sym: TS6.Symbol,
+			): { readonly resolved: TS6.Symbol; readonly depFile?: string } => {
+				let resolved = sym;
+				if (resolved.flags & ts.SymbolFlags.Alias) {
+					try {
+						resolved = warmChecker.getAliasedSymbol(resolved);
+					} catch {
+						// Unresolved alias
+					}
+				}
+				const decls =
+					resolved.declarations ??
+					(resolved.valueDeclaration ? [resolved.valueDeclaration] : []);
+				const depFile = decls[0]?.getSourceFile()?.fileName;
+				return { resolved, depFile };
+			};
+
+			const addTask = (depFile: string | undefined, task: WarmTask): void => {
+				if (!depFile || isLibOrSelf(depFile)) return;
+				const list = tasksByDepFile.get(depFile) ?? [];
+				list.push(task);
+				tasksByDepFile.set(depFile, list);
+			};
+
+			for (const sf of checkFiles) {
+				for (const stmt of sf.statements) {
+					if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+						if (stmt.importClause.name) {
+							const sym = warmChecker.getSymbolAtLocation(stmt.importClause.name);
+							if (sym) {
+								addTask(resolveTargetFile(sym).depFile, {
+									kind: "binding",
+									node: stmt.importClause.name,
+								});
+							}
+						}
+						const nb = stmt.importClause.namedBindings;
+						if (nb) {
+							if (ts.isNamespaceImport(nb)) {
+								const sym = warmChecker.getSymbolAtLocation(nb.name);
+								const usedNames = referencedNsMembers.get(nb.name.text);
+								if (sym && usedNames && usedNames.size > 0) {
+									const { resolved } = resolveTargetFile(sym);
+									const modExports = warmChecker.getExportsOfModule(resolved);
+									for (const exp of modExports) {
+										if (!usedNames.has(exp.name)) continue;
+										const target = resolveTargetFile(exp);
+										addTask(target.depFile, {
+											kind: "symbol",
+											sym: target.resolved,
+											loc: nb.name,
+										});
+									}
+								}
+							} else if (ts.isNamedImports(nb)) {
+								for (const el of nb.elements) {
+									const sym = warmChecker.getSymbolAtLocation(el.name);
+									if (sym) {
+										addTask(resolveTargetFile(sym).depFile, {
+											kind: "binding",
+											node: el.name,
+										});
+									}
+								}
+							}
+						}
+					} else if (
+						ts.isExportDeclaration(stmt) &&
+						stmt.moduleSpecifier &&
+						stmt.exportClause &&
+						ts.isNamedExports(stmt.exportClause)
+					) {
+						for (const el of stmt.exportClause.elements) {
+							const sym = warmChecker.getSymbolAtLocation(el.name);
+							if (sym) {
+								addTask(resolveTargetFile(sym).depFile, {
+									kind: "binding",
+									node: el.name,
+								});
+							}
+						}
+					}
+				}
+			}
+
+			const depCosts: ImportedCostItem[] = [];
+			for (const [depFile, tasks] of tasksByDepFile) {
+				const dInstStart = warmChecker.getInstantiationCount();
+				const dTypesStart = warmChecker.getTypeCount();
+				for (const task of tasks) {
+					if (task.kind === "binding") {
+						forceEvaluateNodeType(ts, warmChecker, task.node);
+					} else {
+						const t = warmChecker.getTypeOfSymbolAtLocation(task.sym, task.loc);
+						warmChecker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
+						if (task.sym.flags & ts.SymbolFlags.Type) {
+							const dt = warmChecker.getDeclaredTypeOfSymbol(task.sym);
+							warmChecker.typeToString(
+								dt,
+								undefined,
+								ts.TypeFormatFlags.NoTruncation,
+							);
+						}
+					}
+				}
+				const dInst = warmChecker.getInstantiationCount() - dInstStart;
+				const dTypes = warmChecker.getTypeCount() - dTypesStart;
+				if (dInst > 0 || dTypes > 0) {
+					depCosts.push({ file: depFile, instantiations: dInst, types: dTypes });
+				}
+			}
+
+			const ownInstStart = warmChecker.getInstantiationCount();
+			const ownTypesStart = warmChecker.getTypeCount();
+			for (const sf of checkFiles) {
+				if (typeof warmChecker.getDiagnostics === "function") {
+					warmChecker.getDiagnostics(sf);
+				} else {
+					cached.program.getSemanticDiagnostics(sf);
+				}
+			}
+			const ownInst = Math.min(
+				checkCost.instantiations,
+				warmChecker.getInstantiationCount() - ownInstStart,
+			);
+			const ownTypes = Math.min(checkCost.types, warmChecker.getTypeCount() - ownTypesStart);
+			const importedInst = Math.max(0, checkCost.instantiations - ownInst);
+			const importedTypes = Math.max(0, checkCost.types - ownTypes);
+
+			depCosts.sort(
+				(a, b) =>
+					b.instantiations - a.instantiations ||
+					b.types - a.types ||
+					a.file.localeCompare(b.file),
+			);
+			checkBreakdown = {
+				own: { instantiations: ownInst, types: ownTypes, compiler: compilerLabel },
+				imported: {
+					instantiations: importedInst,
+					types: importedTypes,
+					compiler: compilerLabel,
+				},
+				topImported: depCosts.filter((d) => d.instantiations > 0).slice(0, 5),
+			};
+		}
 	}
 
 	return {
 		costs,
 		...(combined ? { combined } : {}),
 		...(checkCost ? { checkCost } : {}),
+		...(checkBreakdown ? { checkBreakdown } : {}),
 	};
 }
 

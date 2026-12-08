@@ -31,18 +31,19 @@ typeprobe api effect/Schema Codec Decoder Struct.Fields -p tsconfig.json
 typeprobe diff origin/main --fail-on-regressions
 ```
 
-## The 6 Commands
+## The 7 Commands
 
-All commands share `-p, --project <tsconfig>`, `-f, --format compact|json`, and a built-in `--timeout <seconds>` watchdog (`20s` for `eval`/`hover`/`api`, `60s` for `audit`/`diff`, `0` = unlimited).
+All commands share `-p, --project <tsconfig>`, `-f, --format compact|json`, and a built-in `--timeout <seconds>` watchdog (`20s` for `eval`/`hover`/`api`, `60s` for `audit`/`diff`, `120s` for `trace`, `0` = unlimited).
 
 | Command | Purpose |
 | --- | --- |
-| [`typeprobe audit`](./cli.md#typeprobe-audit) | Audit files, barrels (`export type`-aware), and deduplicated `package.json` exports for readability, silent `any` leaks (inline reporting with separate `--readable` / `--no-any` gates), and shared-worker `surface` + `check` budgets. |
+| [`typeprobe audit`](./cli.md#typeprobe-audit) | Audit files, barrels (`export type`-aware), and deduplicated `package.json` exports for readability, silent `any` leaks (inline reporting with separate `--readable` / `--no-any` gates), and shared-worker `surface` + `check` (`own + imported`) budgets. |
 | [`typeprobe eval`](./cli.md#typeprobe-eval) | Type-check, A/B-benchmark (`--cost --readable --no-any`), or lock `/*\|*/` cursor completions (`--completions --contains`) on an in-memory snippet via stdin or virtual `--file <path>` (fast single-file isolated mode by default; pass `--full-project` for unimported ambient `.d.ts`). |
 | [`typeprobe api`](./cli.md#typeprobe-api) | Explore TS7-resolved exports of installed packages (isolated virtual tsconfig), workspace dirs, or local files — own members capped safely when targeted (`--grep` or `--full`), zero `.d.ts` grep loops. |
 | [`typeprobe diff`](./cli.md#typeprobe-diff) | Semantically diff exported type surfaces (following barrel re-exports) against a git ref (`HEAD` by default) in memory via TS7 virtual FS overlays, flagging readability and `any-leak` regressions. |
 | [`typeprobe hover`](./cli.md#typeprobe-hover) | Inspect one or more symbols, expressions, VS Code LSP tooltips (`--verbosity 0\|1\|2`), or cursor completions (`--completions --contains`) in one warm TS7 session, with inline metrics, readability, and `any-leak` checks. |
-| [`typeprobe guide`](./cli.md#typeprobe-guide) | Print the 6-command cheat sheet and Type-Craft stopping rules, copy-paste `typeprobe/testing` reference (`--testing`), or 3-line `AGENTS.md` snippet (`--agents-md`). |
+| [`typeprobe trace`](./cli.md#typeprobe-trace) | Profile whole-project TS7 check time (`--generateTrace`) into directory rollups, slowest files, hot `file:line:col` expressions with source snippets, depth-limit counters, and optional `--max-check-ms` CI gates. |
+| [`typeprobe guide`](./cli.md#typeprobe-guide) | Print the 7-command cheat sheet and Type-Craft stopping rules, copy-paste `typeprobe/testing` reference (`--testing`), or 3-line `AGENTS.md` snippet (`--agents-md`). |
 
 ## Evidence & ROI
 

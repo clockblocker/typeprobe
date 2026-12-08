@@ -1,13 +1,13 @@
 name: Pages
 
-# Publishes README.md as the project homepage on GitHub Pages, so the
-# homepage never drifts from the README.
 on:
   push:
     branches: [master]
     paths:
-      - README.md
+      - docs/**
+      - scripts/build-docs.ts
       - typeprobe-logo.webp
+      - package.json
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -26,26 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Assemble site
-        run: |
-          mkdir -p site
-          cp typeprobe-logo.webp site/
-          cat > site/_config.yml <<'EOF'
-          title: typeprobe
-          description: TypeScript inferred types, completions and type errors for AI coding agents and type tests
-          theme: jekyll-theme-cayman
-          EOF
-          printf -- '---\nlayout: default\n---\n\n' > site/index.md
-          cat README.md >> site/index.md
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build static docs site
+        run: bun run docs:build
 
       - uses: actions/configure-pages@v6
 
-      - uses: actions/jekyll-build-pages@v1
-        with:
-          source: ./site
-          destination: ./_site
-
       - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./site
 
   deploy:
     needs: build

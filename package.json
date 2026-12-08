@@ -1,7 +1,7 @@
 {
 	"name": "typeprobe",
 	"version": "5.0.0",
-	"description": "Agent-first TypeScript 7+ & Effect 4+ CLI and async type-testing library: multi-target hover, module audit, readability linting, structural complexity metrics, diagnostics, and completions.",
+	"description": "TypeScript 7+ & Effect 4+ type-surface testguard CLI and async testing library — audit hover readability, instantiation budgets, PR type drift, and package APIs.",
 	"license": "MIT",
 	"type": "module",
 	"homepage": "https://clockblocker.github.io/typeprobe/",
@@ -19,12 +19,13 @@
 		"effect",
 		"bun",
 		"cli",
-		"ai",
-		"agent",
+		"type-surface",
+		"type-testing",
+		"readability",
+		"instantiations",
 		"hover",
 		"audit",
-		"type-testing",
-		"readability"
+		"agent"
 	],
 	"exports": {
 		".": "./src/index.ts",
@@ -39,6 +40,7 @@
 		"test": "bun test",
 		"lint": "bunx biome check .",
 		"build": "bun run scripts/build.ts",
+		"docs:build": "bun run scripts/build-docs.ts",
 		"ci": "bun run typecheck && bun run lint && bun test && bun run build"
 	},
 	"dependencies": {

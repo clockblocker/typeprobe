@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./typeprobe-logo.webp" alt="typeprobe" width="84" />
+  <img src="./typeprobe-logo.svg" alt="typeprobe" width="84" />
 </p>
 
 # typeprobe v5

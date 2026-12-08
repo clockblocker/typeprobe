@@ -918,7 +918,7 @@ function renderPage(
 			: `<aside class="toc" aria-hidden="true"></aside>`;
 
 	const heroHtml = page.isHome
-		? `<section class="hero"><img src="./typeprobe-logo.webp" alt="typeprobe logo" width="64" height="64" /><div><h1>typeprobe v5</h1><p>${renderInline(lead ?? page.description)}</p><div class="hero-actions"><a class="btn btn-primary" href="./cli.html">CLI Reference</a><a class="btn" href="./testing.html">Testing Library</a><a class="btn" href="./type-craft.html">Type-Craft Guide</a><a class="btn" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub</a></div></div></section>`
+		? `<section class="hero"><img src="./typeprobe-logo.svg" alt="typeprobe logo" width="64" height="64" /><div><h1>typeprobe v5</h1><p>${renderInline(lead ?? page.description)}</p><div class="hero-actions"><a class="btn btn-primary" href="./cli.html">CLI Reference</a><a class="btn" href="./testing.html">Testing Library</a><a class="btn" href="./type-craft.html">Type-Craft Guide</a><a class="btn" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub</a></div></div></section>`
 		: "";
 
 	const prev = index > 0 ? PAGES[index - 1] : undefined;
@@ -940,7 +940,7 @@ function renderPage(
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>${escapeHtml(page.title)}</title>
 	<meta name="description" content="${escapeHtml(page.description)}" />
-	<link rel="icon" type="image/webp" href="./typeprobe-logo.webp" />
+	<link rel="icon" type="image/svg+xml" href="./typeprobe-logo.svg" />
 	<link rel="canonical" href="${SITE_URL}${page.slug === "index" ? "" : `${page.slug}.html`}" />
 	${INLINE_THEME_INIT}
 	<style>${CSS}</style>
@@ -949,7 +949,7 @@ function renderPage(
 	<header class="topbar">
 		<div class="topbar-inner">
 			<a class="brand" href="./index.html">
-				<img src="./typeprobe-logo.webp" alt="typeprobe" width="28" height="28" />
+				<img src="./typeprobe-logo.svg" alt="typeprobe" width="28" height="28" />
 				<span>typeprobe</span>
 				<span class="badge">v${escapeHtml(version)}</span>
 			</a>
@@ -1045,9 +1045,9 @@ fs.rmSync(siteDir, { recursive: true, force: true });
 fs.mkdirSync(siteDir, { recursive: true });
 fs.writeFileSync(path.join(siteDir, ".nojekyll"), "");
 
-const logoSrc = path.join(root, "typeprobe-logo.webp");
+const logoSrc = path.join(root, "typeprobe-logo.svg");
 if (fs.existsSync(logoSrc)) {
-	fs.copyFileSync(logoSrc, path.join(siteDir, "typeprobe-logo.webp"));
+	fs.copyFileSync(logoSrc, path.join(siteDir, "typeprobe-logo.svg"));
 }
 
 for (let idx = 0; idx < PAGES.length; idx++) {

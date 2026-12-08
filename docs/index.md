@@ -61,11 +61,11 @@ typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantia
 
 | Command | Purpose |
 | --- | --- |
-| [`typeprobe audit`](./cli.md#typeprobe-audit) | Audit exported types (files, globs, dirs, or `package.json` conditional exports) for readability, `any` leaks, size/complexity, and `surface` + `check` instantiation budgets. |
+| [`typeprobe audit`](./cli.md#typeprobe-audit) | Audit exported types (files, globs, dirs, `package.json` conditional exports, and barrel re-exports) for readability, `any` leaks, inline size/depth metrics, and `surface` + `check` instantiation budgets. |
 | [`typeprobe diff`](./cli.md#typeprobe-diff) | Semantic diff of exported type surfaces against a git ref (`HEAD` by default) in memory via TS7's virtual FS overlay — zero repo mutations. |
-| [`typeprobe hover`](./cli.md#typeprobe-hover) | Inspect 1 or many symbol/expression targets in one warm TS7 session, always reporting structural metrics and readability issues. |
+| [`typeprobe hover`](./cli.md#typeprobe-hover) | Inspect 1 or many symbol/expression targets (or `--completions` at cursor with `--contains` gating) in one warm TS7 session, always reporting structural metrics and readability issues. |
 | [`typeprobe api`](./cli.md#typeprobe-api) | Explore TS7-resolved exports of installed packages (`effect/Schema`), workspace package dirs, or local files — own members by default, no `Pipeable.pipe` overload walls. |
-| [`typeprobe eval`](./cli.md#typeprobe-eval) | Type-check and inspect a TypeScript snippet in memory inside the project's real `tsconfig.json` and `node_modules` (auto-reads piped stdin). |
+| [`typeprobe eval`](./cli.md#typeprobe-eval) | Type-check, inspect, or test cursor completions (`/*\|*/` + `--completions --contains`) on a TypeScript snippet in memory inside the project's real `tsconfig.json` and `node_modules` (auto-reads piped stdin). |
 | [`typeprobe guide`](./cli.md#typeprobe-guide) | Print the agent command cheat sheet + Type-Craft rules, copy-paste `typeprobe/testing` reference (`--testing`), or 3-line `AGENTS.md` snippet (`--agents-md`). |
 
 ## Documentation

@@ -12,6 +12,7 @@ import {
 import {
 	isClassDeclaration,
 	isEnumDeclaration,
+	isExportDeclaration,
 	isFunctionDeclaration,
 	isInterfaceDeclaration,
 	isMethodDeclaration,
@@ -72,6 +73,7 @@ import {
 	FileNotFoundError,
 	GitError,
 	SymbolNotFoundError,
+	TargetParseError,
 	type TypeprobeError,
 } from "../errors.ts";
 import type {
@@ -83,6 +85,8 @@ import type {
 	AuditViolation,
 	CompilerInfo,
 	CompletionEntry,
+	CompletionsOutput,
+	CompletionsTargetResult,
 	DiffOutput,
 	DiffSymbolChange,
 	EvalDiagnostic,
@@ -166,6 +170,22 @@ export interface CompletionQuery {
 	readonly project?: string;
 }
 
+export type CompletionCursor = "start" | "end" | number;
+
+export interface TargetCompletionsOptions {
+	readonly project?: string;
+	readonly cursor?: CompletionCursor;
+	readonly contains?: readonly string[];
+}
+
+export interface EvalCompletionsOptions {
+	readonly project?: string;
+	readonly cwd?: string;
+	readonly line?: number;
+	readonly column?: number;
+	readonly contains?: readonly string[];
+}
+
 export interface TypeprobeShape {
 	readonly hover: (
 		targets: readonly (string | ParsedTarget)[],
@@ -187,6 +207,14 @@ export interface TypeprobeShape {
 	readonly completions: (
 		query: CompletionQuery,
 	) => Effect.Effect<readonly CompletionEntry[], TypeprobeError>;
+	readonly completionsAtTargets: (
+		targets: readonly (string | ParsedTarget)[],
+		options?: TargetCompletionsOptions,
+	) => Effect.Effect<CompletionsOutput, TypeprobeError>;
+	readonly evalCompletions: (
+		code: string,
+		options?: EvalCompletionsOptions,
+	) => Effect.Effect<CompletionsOutput, TypeprobeError>;
 	readonly projectCost: (options?: {
 		readonly project?: string;
 		readonly file?: string;
@@ -1028,20 +1056,54 @@ export function makeTypeprobeService(): {
 			readonly top?: number;
 			readonly needTs6Cost: boolean;
 			readonly project?: string;
+			readonly followReExports?: boolean;
+			readonly auditedFileSet?: ReadonlySet<string>;
+			readonly seenTargetKeys?: Set<string>;
 		},
 	): Promise<AuditFile[]> => {
 		const auditedFiles: AuditFile[] = [];
+		const auditedFileSet = options.auditedFileSet ?? new Set(files.map(normPathKey));
+		const seenTargetKeys = options.seenTargetKeys ?? new Set<string>();
+		const followReExports = options.followReExports ?? false;
+
+		const isNodeModulesPath = (filePath: string): boolean => {
+			let resolved = filePath;
+			try {
+				resolved = fs.realpathSync(filePath);
+			} catch {
+				// Keep original path for virtual or unreadable paths
+			}
+			return /[\\/]node_modules[\\/]/i.test(resolved);
+		};
 
 		await session.run(files, async (snapshot) => {
+			const sfCache = new Map<string, SourceFile | undefined>();
+			const getCachedSf = async (
+				project: Project,
+				filePath: string,
+			): Promise<SourceFile | undefined> => {
+				const k = normPathKey(filePath);
+				if (sfCache.has(k)) return sfCache.get(k);
+				const sf = await project.program.getSourceFile(filePath);
+				sfCache.set(k, sf);
+				return sf;
+			};
+
 			for (const absFile of files) {
 				const { project, sourceFile } = await session.getProjectAndSource(
 					snapshot,
 					absFile,
 				);
+				sfCache.set(normPathKey(absFile), sourceFile);
+
 				const decls = collectAuditableDeclarations(sourceFile, options.includeAll);
 				const symbols: AuditSymbol[] = [];
+				const localExportedNames = new Set<string>();
+				const fileKey = normPathKey(absFile);
 
 				for (const decl of decls) {
+					if (decl.exported) localExportedNames.add(decl.name);
+					seenTargetKeys.add(`${fileKey}:${decl.line}:${decl.column}`);
 					const hover = await resolveNodeHover(
 						project,
 						sourceFile,
@@ -1071,12 +1133,161 @@ export function makeTypeprobeService(): {
 					});
 				}
 
+				// Follow barrel re-exports (`export { ... } from ...`, `export * from ...`, `export * as Ns from ...`)
+				if (followReExports && sourceFile.statements.some(isExportDeclaration)) {
+					const modSym = await project.checker.getSymbolAtLocation(sourceFile);
+					if (modSym) {
+						const visitedModules = new Set<string>([fileKey]);
+
+						const auditModuleReExports = async (
+							moduleSymbol: TsSymbol,
+							namePrefix: string,
+							skipLocalNames: boolean,
+						): Promise<void> => {
+							const modExports =
+								await project.checker.getExportsOfModule(moduleSymbol);
+							for (const expSym of modExports) {
+								if (skipLocalNames && localExportedNames.has(expSym.name)) continue;
+
+								// Resolve alias chains with cycle guard
+								let resolved = expSym;
+								const visitedAliases = new Set<string>();
+								let aliasHops = 0;
+								while (
+									(resolved.flags & SymbolFlags.Alias) !== 0 &&
+									aliasHops++ < 16
+								) {
+									const aliasKey = `${resolved.name}\0${resolved.declarations.map((d) => d.path).join(",")}`;
+									if (visitedAliases.has(aliasKey)) break;
+									visitedAliases.add(aliasKey);
+									const next = await project.checker.getAliasedSymbol(resolved);
+									if (await project.checker.isUnknownSymbol(next)) break;
+									resolved = next;
+								}
+
+								const declHandles =
+									resolved.declarations.length > 0
+										? resolved.declarations
+										: resolved.valueDeclaration
+											? [resolved.valueDeclaration]
+											: [];
+								if (declHandles.length === 0) continue;
+
+								// Handle namespace re-export (`export * as Ns from "./ns.ts"`)
+								const firstHandle = declHandles[0]!;
+								const firstNode = await firstHandle.resolve();
+								if (firstNode?.kind === SyntaxKind.SourceFile) {
+									const nsFile = path.resolve(firstHandle.path);
+									const nsKey = normPathKey(nsFile);
+									if (
+										isNodeModulesPath(nsFile) ||
+										auditedFileSet.has(nsKey) ||
+										visitedModules.has(nsKey)
+									) {
+										continue;
+									}
+									visitedModules.add(nsKey);
+									await auditModuleReExports(
+										resolved,
+										`${namePrefix}${expSym.name}.`,
+										false,
+									);
+									continue;
+								}
+
+								// Collect unique declaration kinds (preserving merged value+type symbols while deduping overloads)
+								const seenKindsForSym = new Set<string>();
+								for (const handle of declHandles) {
+									let declFile = path.resolve(handle.path);
+									try {
+										declFile =
+											typeof fs.realpathSync.native === "function"
+												? fs.realpathSync.native(declFile)
+												: fs.realpathSync(declFile);
+									} catch {
+										// Keep resolved handle path if virtual or inaccessible
+									}
+									const declFileKey = normPathKey(declFile);
+									if (isNodeModulesPath(declFile)) continue;
+									if (declFileKey === fileKey) continue;
+									// Skip symbols whose defining file is already being audited in this run
+									if (auditedFileSet.has(declFileKey)) continue;
+
+									const [declNode, declSf] = await Promise.all([
+										handle.resolve(),
+										getCachedSf(project, declFile),
+									]);
+									if (!declNode || !declSf) continue;
+
+									const kind = getSymbolKind(declNode);
+									if (seenKindsForSym.has(kind)) continue;
+									seenKindsForSym.add(kind);
+
+									const nameNode = getNameNode(declNode);
+									const pos = nameNode.getStart(declSf);
+									const starts = lineStarts(stripBom(declSf.text));
+									const lc = positionAt(starts, pos);
+									const line = lc.line + 1;
+									const column = lc.character + 1;
+
+									const targetKey = `${declFileKey}:${line}:${column}`;
+									if (seenTargetKeys.has(targetKey)) continue;
+									seenTargetKeys.add(targetKey);
+
+									const hover = await resolveNodeHover(
+										project,
+										declSf,
+										declFile,
+										pos,
+										line,
+										column,
+										{
+											full: options.full,
+											includeDocs: false,
+											sortUnions: options.sortUnions,
+											expandInterfaces: true,
+										},
+									);
+									const issues = typeReadabilityIssues(
+										hover.signature,
+										options.rules,
+									);
+									const metrics = computeTypeMetrics(
+										hover.signature,
+										hover.unionMembers,
+									);
+									symbols.push({
+										name: `${namePrefix}${expSym.name}`,
+										kind,
+										exported: true,
+										line,
+										column,
+										definedIn: declFile,
+										signature: hover.signature,
+										...(hover.returnType
+											? { returnType: hover.returnType }
+											: {}),
+										issues,
+										metrics,
+									});
+								}
+							}
+						};
+
+						await auditModuleReExports(modSym, "", true);
+					}
+				}
+
 				let combinedCost: TypeCost | undefined;
 				let checkCost: TypeCost | undefined;
 				if (options.needTs6Cost) {
 					const measured = await measureTs6PositionCosts(
 						absFile,
-						symbols.map((s) => ({ line: s.line, column: s.column })),
+						symbols.map((s) => ({
+							line: s.line,
+							column: s.column,
+							...(s.definedIn ? { file: s.definedIn } : {}),
+						})),
 						{
 							project: options.project,
 							includeCombined: symbols.length > 0,
@@ -1106,8 +1317,9 @@ export function makeTypeprobeService(): {
 					if (effectiveSort === "cost") {
 						return (
 							(b.cost?.instantiations ?? 0) - (a.cost?.instantiations ?? 0) ||
-							b.metrics.nodes - a.metrics.nodes ||
 							b.metrics.chars - a.metrics.chars ||
+							b.metrics.nodes - a.metrics.nodes ||
+							a.name.localeCompare(b.name) ||
 							a.line - b.line
 						);
 					}
@@ -1115,6 +1327,7 @@ export function makeTypeprobeService(): {
 						return (
 							b.metrics.chars - a.metrics.chars ||
 							b.metrics.nodes - a.metrics.nodes ||
+							a.name.localeCompare(b.name) ||
 							a.line - b.line
 						);
 					}
@@ -1182,6 +1395,8 @@ export function makeTypeprobeService(): {
 			bySession.set(s, list);
 		}
 
+		const auditedFileSet = new Set(absFiles.map(normPathKey));
+		const seenTargetKeys = new Set<string>();
 		const auditedFiles: AuditFile[] = [];
 		for (const [session, groupFiles] of bySession) {
 			const batch = await auditFilesInSession(session, groupFiles, {
@@ -1193,6 +1408,9 @@ export function makeTypeprobeService(): {
 				top: options.top,
 				needTs6Cost,
 				project: options.project,
+				followReExports: true,
+				auditedFileSet,
+				seenTargetKeys,
 			});
 			auditedFiles.push(...batch);
 		}
@@ -1210,6 +1428,7 @@ export function makeTypeprobeService(): {
 		const violations: AuditViolation[] = [];
 		for (const f of auditedFiles) {
 			for (const sym of f.symbols) {
+				const symFile = sym.definedIn ?? f.file;
 				if (options.readable || options.noAny || options.maxTypeChars) {
 					for (const issue of sym.issues) {
 						const gateApplies =
@@ -1221,7 +1440,7 @@ export function makeTypeprobeService(): {
 							(options.maxTypeChars !== undefined && issue.rule === "oversized");
 						if (gateApplies) {
 							violations.push({
-								file: f.file,
+								file: symFile,
 								symbol: sym.name,
 								line: sym.line,
 								gate: issue.rule,
@@ -1232,7 +1451,7 @@ export function makeTypeprobeService(): {
 				}
 				if (options.maxNodes !== undefined && sym.metrics.nodes > options.maxNodes) {
 					violations.push({
-						file: f.file,
+						file: symFile,
 						symbol: sym.name,
 						line: sym.line,
 						gate: "max-nodes",
@@ -1241,7 +1460,7 @@ export function makeTypeprobeService(): {
 				}
 				if (options.maxDepth !== undefined && sym.metrics.depth > options.maxDepth) {
 					violations.push({
-						file: f.file,
+						file: symFile,
 						symbol: sym.name,
 						line: sym.line,
 						gate: "max-depth",
@@ -1254,7 +1473,7 @@ export function makeTypeprobeService(): {
 					sym.cost.instantiations > options.maxInstantiations
 				) {
 					violations.push({
-						file: f.file,
+						file: symFile,
 						symbol: sym.name,
 						line: sym.line,
 						gate: "max-instantiations",
@@ -1267,7 +1486,7 @@ export function makeTypeprobeService(): {
 					sym.cost.types > options.maxTypes
 				) {
 					violations.push({
-						file: f.file,
+						file: symFile,
 						symbol: sym.name,
 						line: sym.line,
 						gate: "max-types",
@@ -2113,6 +2332,229 @@ export function makeTypeprobeService(): {
 		});
 	};
 
+	const completionsAtTargetsImpl = async (
+		rawTargets: readonly (string | ParsedTarget)[],
+		options: TargetCompletionsOptions = {},
+	): Promise<CompletionsOutput> => {
+		const parsedTargets = rawTargets.map((t) =>
+			typeof t === "string"
+				? { raw: t, parsed: parseTargetArg(t) }
+				: { raw: undefined, parsed: t },
+		);
+		const absFiles = parsedTargets.map((t) => assertExistingFile(t.parsed.file));
+		const firstSession = getSession(absFiles[0]!, options.project);
+
+		const bySession = new Map<Ts7Session, number[]>();
+		for (let i = 0; i < parsedTargets.length; i++) {
+			const session = getSession(absFiles[i]!, options.project);
+			const list = bySession.get(session) ?? [];
+			list.push(i);
+			bySession.set(session, list);
+		}
+
+		const expected = options.contains?.filter((s) => s.length > 0) ?? [];
+		const results = new Array<CompletionsTargetResult>(parsedTargets.length);
+
+		for (const [session, indices] of bySession) {
+			const sessionFiles = [...new Set(indices.map((i) => absFiles[i]!))];
+			await session.run(sessionFiles, async (snapshot) => {
+				for (const idx of indices) {
+					const entry = parsedTargets[idx]!;
+					const absFile = absFiles[idx]!;
+					const { project, sourceFile } = await session.getProjectAndSource(
+						snapshot,
+						absFile,
+					);
+					const cleanText = stripBom(sourceFile.text);
+					const starts = lineStarts(cleanText);
+
+					let line: number;
+					let column: number;
+					let position: number;
+
+					if (entry.parsed.kind === "name") {
+						const cands = nearbyCandidates(absFile, {
+							line: entry.parsed.line,
+							query: entry.parsed.name,
+							strict: true,
+						});
+						const found = lookupName(
+							sourceFile,
+							entry.parsed.name,
+							entry.parsed.line,
+							entry.parsed.file,
+							cands,
+						);
+						const nameNode = getNameNode(found.node);
+						const startPos = nameNode.getStart(sourceFile);
+						const endPos = nameNode.getEnd();
+						position =
+							options.cursor === "end"
+								? endPos
+								: typeof options.cursor === "number"
+									? Math.min(endPos, startPos + Math.max(0, options.cursor))
+									: startPos;
+						const lc = positionAt(starts, position);
+						line = lc.line + 1;
+						column = lc.character + 1;
+					} else if (entry.parsed.kind === "text") {
+						line = entry.parsed.line;
+						const startCol = resolveTextColumn(
+							cleanText,
+							{ line, text: entry.parsed.text },
+							entry.parsed.file,
+						);
+						const cursor = options.cursor ?? "end";
+						if (cursor === "start") {
+							column = startCol;
+						} else if (cursor === "end") {
+							column = startCol + entry.parsed.text.length;
+						} else {
+							column = startCol + Math.max(0, cursor);
+						}
+						position = offsetForLineColumn(cleanText, line, column, absFile);
+					} else {
+						line = entry.parsed.line;
+						column =
+							typeof options.cursor === "number"
+								? entry.parsed.column + Math.max(0, options.cursor)
+								: entry.parsed.column;
+						position = offsetForLineColumn(cleanText, line, column, absFile);
+					}
+
+					const info = await project.checker.getCompletionsAtPosition(absFile, position);
+					const entries: CompletionEntry[] = (info?.entries ?? []).map((e) => ({
+						name: e.name,
+						...(e.kind !== undefined ? { kind: e.kind } : {}),
+						...(e.sortText !== undefined ? { sortText: e.sortText } : {}),
+						...(e.insertText !== undefined ? { insertText: e.insertText } : {}),
+						...(e.detail !== undefined ? { detail: e.detail } : {}),
+					}));
+					const completions = entries.map((e) => e.name);
+					const nameSet = new Set(completions);
+					const missing = expected.filter((item) => !nameSet.has(item));
+
+					results[idx] = {
+						file: absFile,
+						line,
+						column,
+						...(entry.raw ? { target: entry.raw } : {}),
+						completions,
+						entries,
+						...(missing.length > 0 ? { missing } : {}),
+					};
+				}
+			});
+		}
+
+		const passed = results.every((r) => (r.missing?.length ?? 0) === 0);
+		return { compiler: firstSession.compiler, results, passed };
+	};
+
+	const evalCompletionsImpl = async (
+		rawCode: string,
+		options: EvalCompletionsOptions = {},
+	): Promise<CompletionsOutput> => {
+		const MARKER = "/*|*/";
+		const markerIdx = rawCode.indexOf(MARKER);
+		let cleanCode = rawCode;
+		let line = options.line;
+		let column = options.column;
+		let markerPos: number | undefined;
+
+		if (markerIdx >= 0) {
+			cleanCode = rawCode.slice(0, markerIdx) + rawCode.slice(markerIdx + MARKER.length);
+			markerPos = markerIdx;
+			const lc = positionAt(lineStarts(stripBom(cleanCode)), markerPos);
+			line = lc.line + 1;
+			column = lc.character + 1;
+		} else if (line === undefined || column === undefined) {
+			throw new TargetParseError({
+				input: "eval --completions",
+				message: "No cursor position specified for `typeprobe eval --completions`.",
+				hint: 'Place /*|*/ at the cursor in the snippet (e.g. `const x: State = "/*|*/";`) or pass --cursor <line>:<col>.',
+			});
+		}
+
+		const cwd = path.resolve(options.cwd ?? process.cwd());
+		const ref = resolveProjectRef(cwd, options.project);
+		const compiler = resolveTs7Executable(ref.root);
+
+		const evalFileName = "__typeprobe_eval__.ts";
+		const evalFile = path.join(ref.root, evalFileName);
+		const evalKey = normPathKey(evalFile);
+		const rootKey = normPathKey(ref.root);
+		const tsconfigKey = ref.projectFile ? normPathKey(ref.projectFile) : undefined;
+		const patchedTsconfig =
+			ref.projectFile && fs.existsSync(ref.projectFile)
+				? patchTsconfigInclude(fs.readFileSync(ref.projectFile, "utf8"), evalFileName)
+				: undefined;
+
+		const virtualFs: FileSystem = {
+			fileExists: (fileName) => (normPathKey(fileName) === evalKey ? true : undefined),
+			readFile: (fileName) => {
+				const k = normPathKey(fileName);
+				if (k === evalKey) return cleanCode;
+				if (tsconfigKey && k === tsconfigKey && patchedTsconfig !== undefined) {
+					return patchedTsconfig;
+				}
+				return undefined;
+			},
+			getAccessibleEntries: (dirName) => {
+				if (normPathKey(dirName) !== rootKey) return undefined;
+				try {
+					const entries = fs.readdirSync(ref.root, { withFileTypes: true });
+					const files = entries.filter((e) => e.isFile()).map((e) => e.name);
+					const directories = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+					if (!files.includes(evalFileName)) files.push(evalFileName);
+					return { files, directories };
+				} catch {
+					return undefined;
+				}
+			},
+		};
+
+		const expected = options.contains?.filter((s) => s.length > 0) ?? [];
+		const session = new Ts7Session(compiler, ref.root, ref.projectFile, virtualFs);
+		try {
+			return await session.run([evalFile], async (snapshot) => {
+				const { project, sourceFile } = await session.getProjectAndSource(
+					snapshot,
+					evalFile,
+				);
+				const position =
+					markerPos ?? offsetForLineColumn(sourceFile.text, line!, column!, evalFile);
+				const info = await project.checker.getCompletionsAtPosition(evalFile, position);
+				const entries: CompletionEntry[] = (info?.entries ?? []).map((e) => ({
+					name: e.name,
+					...(e.kind !== undefined ? { kind: e.kind } : {}),
+					...(e.sortText !== undefined ? { sortText: e.sortText } : {}),
+					...(e.insertText !== undefined ? { insertText: e.insertText } : {}),
+					...(e.detail !== undefined ? { detail: e.detail } : {}),
+				}));
+				const completions = entries.map((e) => e.name);
+				const nameSet = new Set(completions);
+				const missing = expected.filter((item) => !nameSet.has(item));
+				return {
+					compiler,
+					results: [
+						{
+							file: evalFile,
+							line: line!,
+							column: column!,
+							completions,
+							entries,
+							...(missing.length > 0 ? { missing } : {}),
+						},
+					],
+					passed: missing.length === 0,
+				};
+			});
+		} finally {
+			await session.close();
+		}
+	};
+
 	const projectCostImpl = async (options?: {
 		readonly project?: string;
 		readonly file?: string;
@@ -2136,6 +2578,10 @@ export function makeTypeprobeService(): {
 			api: (specifierOrFile, options) => wrapPromise(() => apiImpl(specifierOrFile, options)),
 			evalCode: (code, options) => wrapPromise(() => evalImpl(code, options)),
 			completions: (query) => wrapPromise(() => completionsImpl(query)),
+			completionsAtTargets: (targets, options) =>
+				wrapPromise(() => completionsAtTargetsImpl(targets, options)),
+			evalCompletions: (code, options) =>
+				wrapPromise(() => evalCompletionsImpl(code, options)),
 			projectCost: (options) => wrapPromise(() => projectCostImpl(options)),
 		},
 		close,

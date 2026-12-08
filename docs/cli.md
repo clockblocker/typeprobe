@@ -34,8 +34,10 @@ typeprobe audit package.json --readable --format json
 
 - **Progressive disclosure (`--top 30`)**: compact output shows up to 30 symbols per file with a `… and N more symbols (pass --top 0 for all)` trailer. Pass `--top 0` to print all symbols. `--format json` always emits every symbol.
 - **Issues always float first**: symbols with readability issues are listed at the top regardless of sort mode.
-- **Auto sort order**: when `--sort` is omitted, `audit` defaults to `cost` if `--cost` (or any instantiation/type budget) is active, `chars` when symbol count exceeds `--top`, and `source` otherwise.
-- **Always shows readability issues**: readability issues are computed and printed on every run; `--readable`, `--no-any`, and `--max-*` control exit-1 CI gating.
+- **Auto sort order & tie-breaking**: when `--sort` is omitted, `audit` defaults to `cost` if `--cost` (or any instantiation/type budget) is active, `chars` when symbol count exceeds `--top`, and `source` otherwise. Under `--sort cost`, equal-instantiation ties break by `chars` descending, then `nodes` descending, then symbol `name` so the largest/deepest types surface first.
+- **Inline size & depth metrics**: every compact symbol line shows printed chars and nesting depth inline — e.g. `[1 inst, 37 types | 1,356c, d3]` with `--cost` or `[1,356c, d3]` without `--cost`.
+- **Always shows readability issues**: readability issues are computed and printed on every run (`--readable` flags unresolved `Omit/Pick/Partial/Readonly/...`, object `&`, and `...` truncation; `--no-any` flags `any` leaks; exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError`). `--readable`, `--no-any`, and `--max-*` control exit-1 CI gating.
+- **Follows barrel re-exports**: auditing a barrel entrypoint or `package.json` export (`typeprobe audit .`) follows `export { ... } from`, `export * from`, and `export * as Ns from` chains with cycle protection and deduplication (symbols already audited in their defining module are not double-reported when auditing a whole directory).
 - **Conditional `package.json` `exports`**: passing a directory or `package.json` resolves every TypeScript entrypoint across conditional export maps (such as `convex`, `bun`, `types`, `default`).
 - **`surface` vs `check` body cost**: when `--cost` is active, the file header reports both `surface: X inst, Y types` (combined exported signature cost) and `check: A inst, B types` (fresh-checker body diagnostics cost across all statements and initializers).
 
@@ -87,11 +89,15 @@ typeprobe diff HEAD~1 --files src/api.ts --files src/schema.ts --format json
 
 ## `typeprobe hover`
 
-Inspect 1 or many symbols, expressions, or cursor positions in a single warm TS7 session. Always computes and displays structural metrics (`chars`, `nodes`, `depth`, `unionMembers`, `intersections`) and any readability issues.
+Inspect 1 or many symbols, expressions, or cursor positions in a single warm TS7 session. Always computes and displays structural metrics (`chars`, `nodes`, `depth`, `unionMembers`, `intersections`) and any readability issues. Pass `--completions` to query TS7 LSP completions at cursor positions instead of hover signatures (portable CI autocomplete gating via `--contains`).
 
 ```bash
 typeprobe hover src/api.ts:createClient src/api.ts:42:result --cost --docs
 typeprobe hover src/types.ts:PublicUser --full --readable
+
+# Inspect or assert cursor completions directly from the CLI
+typeprobe hover src/fixture.ts:12:33 --completions --contains OPEN,CLOSED
+typeprobe hover src/fixture.ts:12:coffee --completions --cursor start --contains coffee,tea -f json
 ```
 
 ### Target Formats
@@ -109,6 +115,10 @@ Windows drive paths (`C:\repo\src\api.ts:42:result`) are parsed cleanly without 
 
 | Flag | Alias | Default | Description |
 | --- | --- | --- | --- |
+| `--completions` | — | `false` | Query TS7 LSP completion entries at each target cursor instead of hover signature. |
+| `--cursor <pos>` | — | `end` (for `:text`) | With `--completions`: `"end"`, `"start"`, or a 0-based character offset inside matched `<file>:<line>:<text>`. |
+| `--contains <names>` | — | `[]` | With `--completions`: assert completion names are present (comma-separated or repeatable); exits `1` if any are missing. |
+| `--limit <N>` | — | `50` | With `--completions`: max completions printed in compact output (`0` = all; JSON always emits all). |
 | `--full` | — | `false` | Disable TypeScript type truncation (`... N more ...`). |
 | `--readable` | — | `false` | Gate: exit `1` if any target has readability issues (issues are always printed). |
 | `--cost` | — | `false` | Include deterministic per-target `{ instantiations, types }` via lazy TS6 checker. |
@@ -184,11 +194,19 @@ EOF
 
 - **Inline argument**: `typeprobe eval 'export const x = [1, 2] as const'`
 - **From a file**: `typeprobe eval --file ./snippet.ts -p tsconfig.json`
+- **Inline cursor completions (no fixture file needed)**: embed `/*|*/` at the cursor position (or pass `--cursor <line>:<col>`) with `--completions` / `--contains`:
+
+```bash
+typeprobe eval --completions --contains OPEN,CLOSED <<'EOF'
+import type { IssueState } from "./src/types.ts";
+const state: IssueState = "/*|*/";
+EOF
+```
 
 ### Behavior & Flags
 
 - Prints any TypeScript diagnostics in the snippet first (exits `1` on errors), followed by inferred types of all `export`ed declarations (or all top-level declarations if none are exported).
-- Supports `--cost` (showing both `surface` and `check` body instantiations), `--readable` (exits `1` on readability issues), `--full`, `--sort-unions`, and `--max-chars <N>`.
+- Supports `--cost` (showing both `surface` and `check` body instantiations), `--readable` (exits `1` on readability issues), `--full`, `--sort-unions`, `--max-chars <N>`, plus `--completions`, `--cursor <line>:<col>`, `--contains <names>`, and `--limit <N>`.
 
 ---
 

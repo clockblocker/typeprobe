@@ -25,6 +25,8 @@ type CreateTypeChecker = (host: TS6.Program) => CountingChecker;
 export interface CostPosition {
 	readonly line: number;
 	readonly column: number;
+	/** Optional defining file when measuring re-exported barrel symbols in the same TS6 program. */
+	readonly file?: string;
 }
 
 const VIRTUAL_LIB_DIR = "/__typeprobe_ts6_lib__";
@@ -426,7 +428,24 @@ export async function measureTs6PositionCosts(
 	}
 
 	const compilerLabel = `typescript ${ts.version}`;
-	const nodes = positions.map((p) => findTs6NodeAt(ts, sourceFile, p.line, p.column));
+	const resolvePosSourceFile = (posFile?: string): TS6.SourceFile | undefined => {
+		if (!posFile) return sourceFile;
+		const abs = path.resolve(process.cwd(), posFile);
+		const direct = cached.program.getSourceFile(abs);
+		if (direct) return direct;
+		const norm = abs.replace(/\\/g, "/").toLowerCase();
+		return cached.program
+			.getSourceFiles()
+			.find((sf) => path.resolve(sf.fileName).replace(/\\/g, "/").toLowerCase() === norm);
+	};
+
+	const resolvedSourceFiles: Array<TS6.SourceFile | undefined> = positions.map((p) =>
+		resolvePosSourceFile(p.file),
+	);
+	const nodes = positions.map((p, i) => {
+		const sf = resolvedSourceFiles[i];
+		return sf ? findTs6NodeAt(ts, sf, p.line, p.column) : undefined;
+	});
 
 	const costs: TypeCost[] = nodes.map((node) => {
 		if (!node) return { instantiations: 0, types: 0, compiler: compilerLabel };
@@ -466,13 +485,21 @@ export async function measureTs6PositionCosts(
 
 	let checkCost: TypeCost | undefined;
 	if (options?.includeCheck) {
+		const checkFiles = [
+			...new Set([
+				sourceFile,
+				...resolvedSourceFiles.filter((sf): sf is TS6.SourceFile => sf !== undefined),
+			]),
+		];
 		const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
 		const startInst = checker.getInstantiationCount();
 		const startTypes = checker.getTypeCount();
-		if (typeof checker.getDiagnostics === "function") {
-			checker.getDiagnostics(sourceFile);
-		} else {
-			cached.program.getSemanticDiagnostics(sourceFile);
+		for (const sf of checkFiles) {
+			if (typeof checker.getDiagnostics === "function") {
+				checker.getDiagnostics(sf);
+			} else {
+				cached.program.getSemanticDiagnostics(sf);
+			}
 		}
 		checkCost = {
 			instantiations: checker.getInstantiationCount() - startInst,

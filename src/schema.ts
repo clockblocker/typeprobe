@@ -1,59 +1,94 @@
 import { Schema } from "effect";
 
-export const OutputFormatSchema = Schema.Literals(["compact", "json"]);
-export type OutputFormat = Schema.Schema.Type<typeof OutputFormatSchema>;
+export type OutputFormat = "compact" | "json";
+export const OutputFormatSchema: Schema.Codec<OutputFormat> = Schema.Literals(["compact", "json"]);
 
-export const CompilerSourceSchema = Schema.Literals([
+export type CompilerSource = "env" | "project" | "colocated" | "bundled" | "path";
+export const CompilerSourceSchema: Schema.Codec<CompilerSource> = Schema.Literals([
 	"env",
 	"project",
 	"colocated",
 	"bundled",
 	"path",
 ]);
-export type CompilerSource = Schema.Schema.Type<typeof CompilerSourceSchema>;
 
-export const CompilerInfoSchema = Schema.Struct({
+export interface CompilerInfo {
+	readonly name: string;
+	readonly version: string;
+	readonly exePath: string;
+	readonly source: CompilerSource;
+}
+export const CompilerInfoSchema: Schema.Codec<CompilerInfo> = Schema.Struct({
 	name: Schema.String,
 	version: Schema.String,
 	exePath: Schema.String,
 	source: CompilerSourceSchema,
 });
-export type CompilerInfo = Schema.Schema.Type<typeof CompilerInfoSchema>;
 
-export const ReadabilityRuleSchema = Schema.Literals([
+export type ReadabilityRule =
+	| "utility-type"
+	| "object-intersection"
+	| "truncation"
+	| "any-leak"
+	| "oversized";
+export const ReadabilityRuleSchema: Schema.Codec<ReadabilityRule> = Schema.Literals([
 	"utility-type",
 	"object-intersection",
 	"truncation",
 	"any-leak",
 	"oversized",
 ]);
-export type ReadabilityRule = Schema.Schema.Type<typeof ReadabilityRuleSchema>;
 
-export const ReadabilityIssueSchema = Schema.Struct({
+export interface ReadabilityIssue {
+	readonly rule: ReadabilityRule;
+	readonly text: string;
+	readonly offset: number;
+	readonly message: string;
+}
+export const ReadabilityIssueSchema: Schema.Codec<ReadabilityIssue> = Schema.Struct({
 	rule: ReadabilityRuleSchema,
 	text: Schema.String,
 	offset: Schema.Number,
 	message: Schema.String,
 });
-export type ReadabilityIssue = Schema.Schema.Type<typeof ReadabilityIssueSchema>;
 
-export const TypeCostSchema = Schema.Struct({
+export interface TypeCost {
+	readonly instantiations: number;
+	readonly types: number;
+	readonly compiler?: string;
+}
+export const TypeCostSchema: Schema.Codec<TypeCost> = Schema.Struct({
 	instantiations: Schema.Number,
 	types: Schema.Number,
 	compiler: Schema.optionalKey(Schema.String),
 });
-export type TypeCost = Schema.Schema.Type<typeof TypeCostSchema>;
 
-export const TypeMetricsSchema = Schema.Struct({
+export interface TypeMetrics {
+	readonly chars: number;
+	readonly nodes: number;
+	readonly depth: number;
+	readonly unionMembers: number;
+	readonly intersections: number;
+}
+export const TypeMetricsSchema: Schema.Codec<TypeMetrics> = Schema.Struct({
 	chars: Schema.Number,
 	nodes: Schema.Number,
 	depth: Schema.Number,
 	unionMembers: Schema.Number,
 	intersections: Schema.Number,
 });
-export type TypeMetrics = Schema.Schema.Type<typeof TypeMetricsSchema>;
 
-export const ProjectCostSchema = Schema.Struct({
+export interface ProjectCost {
+	readonly files: number;
+	readonly lines: number;
+	readonly identifiers: number;
+	readonly symbols: number;
+	readonly types: number;
+	readonly instantiations: number;
+	readonly checkTimeMs: number;
+	readonly totalTimeMs: number;
+}
+export const ProjectCostSchema: Schema.Codec<ProjectCost> = Schema.Struct({
 	files: Schema.Number,
 	lines: Schema.Number,
 	identifiers: Schema.Number,
@@ -63,16 +98,36 @@ export const ProjectCostSchema = Schema.Struct({
 	checkTimeMs: Schema.Number,
 	totalTimeMs: Schema.Number,
 });
-export type ProjectCost = Schema.Schema.Type<typeof ProjectCostSchema>;
 
-export const HoverAlternativeSchema = Schema.Struct({
+export interface HoverAlternative {
+	readonly line: number;
+	readonly column: number;
+	readonly kind?: string;
+}
+export const HoverAlternativeSchema: Schema.Codec<HoverAlternative> = Schema.Struct({
 	line: Schema.Number,
 	column: Schema.Number,
 	kind: Schema.optionalKey(Schema.String),
 });
-export type HoverAlternative = Schema.Schema.Type<typeof HoverAlternativeSchema>;
 
-export const HoverResultSchema = Schema.Struct({
+export interface HoverResult {
+	readonly file: string;
+	readonly signature: string;
+	readonly returnType?: string;
+	readonly line: number;
+	readonly column: number;
+	readonly kind: string;
+	readonly name?: string;
+	readonly documentation?: string;
+	readonly overloads?: readonly string[];
+	readonly unionMembers?: number;
+	readonly alternatives?: readonly HoverAlternative[];
+	readonly issues?: readonly ReadabilityIssue[];
+	readonly metrics?: TypeMetrics;
+	readonly cost?: TypeCost;
+	readonly target?: string;
+}
+export const HoverResultSchema: Schema.Codec<HoverResult> = Schema.Struct({
 	file: Schema.String,
 	signature: Schema.String,
 	returnType: Schema.optionalKey(Schema.String),
@@ -89,29 +144,52 @@ export const HoverResultSchema = Schema.Struct({
 	cost: Schema.optionalKey(TypeCostSchema),
 	target: Schema.optionalKey(Schema.String),
 });
-export type HoverResult = Schema.Schema.Type<typeof HoverResultSchema>;
 
-export const HoverOutputSchema = Schema.Struct({
+export interface HoverOutput {
+	readonly compiler: CompilerInfo;
+	readonly results: readonly HoverResult[];
+}
+export const HoverOutputSchema: Schema.Codec<HoverOutput> = Schema.Struct({
 	compiler: CompilerInfoSchema,
 	results: Schema.Array(HoverResultSchema),
 });
-export type HoverOutput = Schema.Schema.Type<typeof HoverOutputSchema>;
 
-export const AuditSymbolSchema = Schema.Struct({
+export interface AuditSymbol {
+	readonly name: string;
+	readonly kind: string;
+	readonly exported: boolean;
+	readonly line: number;
+	readonly column: number;
+	readonly definedIn?: string;
+	readonly signature: string;
+	readonly returnType?: string;
+	readonly issues: readonly ReadabilityIssue[];
+	readonly metrics: TypeMetrics;
+	readonly cost?: TypeCost;
+}
+export const AuditSymbolSchema: Schema.Codec<AuditSymbol> = Schema.Struct({
 	name: Schema.String,
 	kind: Schema.String,
 	exported: Schema.Boolean,
 	line: Schema.Number,
 	column: Schema.Number,
+	definedIn: Schema.optionalKey(Schema.String),
 	signature: Schema.String,
 	returnType: Schema.optionalKey(Schema.String),
 	issues: Schema.Array(ReadabilityIssueSchema),
 	metrics: TypeMetricsSchema,
 	cost: Schema.optionalKey(TypeCostSchema),
 });
-export type AuditSymbol = Schema.Schema.Type<typeof AuditSymbolSchema>;
 
-export const AuditFileTotalsSchema = Schema.Struct({
+export interface AuditFileTotals {
+	readonly symbols: number;
+	readonly issues: number;
+	readonly chars: number;
+	readonly nodes: number;
+	readonly maxDepth: number;
+	readonly maxUnion: number;
+}
+export const AuditFileTotalsSchema: Schema.Codec<AuditFileTotals> = Schema.Struct({
 	symbols: Schema.Number,
 	issues: Schema.Number,
 	chars: Schema.Number,
@@ -119,39 +197,76 @@ export const AuditFileTotalsSchema = Schema.Struct({
 	maxDepth: Schema.Number,
 	maxUnion: Schema.Number,
 });
-export type AuditFileTotals = Schema.Schema.Type<typeof AuditFileTotalsSchema>;
 
-export const AuditFileSchema = Schema.Struct({
+export interface AuditFile {
+	readonly file: string;
+	readonly symbols: readonly AuditSymbol[];
+	readonly totals: AuditFileTotals;
+	readonly combinedCost?: TypeCost;
+	readonly checkCost?: TypeCost;
+}
+export const AuditFileSchema: Schema.Codec<AuditFile> = Schema.Struct({
 	file: Schema.String,
 	symbols: Schema.Array(AuditSymbolSchema),
 	totals: AuditFileTotalsSchema,
 	combinedCost: Schema.optionalKey(TypeCostSchema),
 	checkCost: Schema.optionalKey(TypeCostSchema),
 });
-export type AuditFile = Schema.Schema.Type<typeof AuditFileSchema>;
 
-export const AuditViolationSchema = Schema.Struct({
+export interface AuditViolation {
+	readonly file?: string;
+	readonly symbol?: string;
+	readonly line?: number;
+	readonly gate: string;
+	readonly message: string;
+}
+export const AuditViolationSchema: Schema.Codec<AuditViolation> = Schema.Struct({
 	file: Schema.optionalKey(Schema.String),
 	symbol: Schema.optionalKey(Schema.String),
 	line: Schema.optionalKey(Schema.Number),
 	gate: Schema.String,
 	message: Schema.String,
 });
-export type AuditViolation = Schema.Schema.Type<typeof AuditViolationSchema>;
 
-export const AuditOutputSchema = Schema.Struct({
+export interface AuditOutput {
+	readonly compiler: CompilerInfo;
+	readonly files: readonly AuditFile[];
+	readonly projectCost?: ProjectCost;
+	readonly passed: boolean;
+	readonly violations: readonly AuditViolation[];
+}
+export const AuditOutputSchema: Schema.Codec<AuditOutput> = Schema.Struct({
 	compiler: CompilerInfoSchema,
 	files: Schema.Array(AuditFileSchema),
 	projectCost: Schema.optionalKey(ProjectCostSchema),
 	passed: Schema.Boolean,
 	violations: Schema.Array(AuditViolationSchema),
 });
-export type AuditOutput = Schema.Schema.Type<typeof AuditOutputSchema>;
 
-export const DiffChangeKindSchema = Schema.Literals(["added", "removed", "changed"]);
-export type DiffChangeKind = Schema.Schema.Type<typeof DiffChangeKindSchema>;
+export type DiffChangeKind = "added" | "removed" | "changed";
+export const DiffChangeKindSchema: Schema.Codec<DiffChangeKind> = Schema.Literals([
+	"added",
+	"removed",
+	"changed",
+]);
 
-export const DiffSymbolChangeSchema = Schema.Struct({
+export interface DiffSymbolChange {
+	readonly file: string;
+	readonly name: string;
+	readonly kind: DiffChangeKind;
+	readonly symbolKind: string;
+	readonly before?: string;
+	readonly after?: string;
+	readonly beforeLine?: number;
+	readonly afterLine?: number;
+	readonly beforeMetrics?: TypeMetrics;
+	readonly afterMetrics?: TypeMetrics;
+	readonly newIssues: readonly ReadabilityIssue[];
+	readonly resolvedIssues: readonly ReadabilityIssue[];
+	readonly introducedAny: boolean;
+	readonly regressed: boolean;
+}
+export const DiffSymbolChangeSchema: Schema.Codec<DiffSymbolChange> = Schema.Struct({
 	file: Schema.String,
 	name: Schema.String,
 	kind: DiffChangeKindSchema,
@@ -167,24 +282,52 @@ export const DiffSymbolChangeSchema = Schema.Struct({
 	introducedAny: Schema.Boolean,
 	regressed: Schema.Boolean,
 });
-export type DiffSymbolChange = Schema.Schema.Type<typeof DiffSymbolChangeSchema>;
 
-export const DiffOutputSchema = Schema.Struct({
+export interface DiffSummary {
+	readonly added: number;
+	readonly removed: number;
+	readonly changed: number;
+	readonly regressions: number;
+}
+export const DiffSummarySchema: Schema.Codec<DiffSummary> = Schema.Struct({
+	added: Schema.Number,
+	removed: Schema.Number,
+	changed: Schema.Number,
+	regressions: Schema.Number,
+});
+
+export interface DiffOutput {
+	readonly compiler: CompilerInfo;
+	readonly baseRef: string;
+	readonly filesChecked: readonly string[];
+	readonly changes: readonly DiffSymbolChange[];
+	readonly summary: DiffSummary;
+	readonly passed: boolean;
+}
+export const DiffOutputSchema: Schema.Codec<DiffOutput> = Schema.Struct({
 	compiler: CompilerInfoSchema,
 	baseRef: Schema.String,
 	filesChecked: Schema.Array(Schema.String),
 	changes: Schema.Array(DiffSymbolChangeSchema),
-	summary: Schema.Struct({
-		added: Schema.Number,
-		removed: Schema.Number,
-		changed: Schema.Number,
-		regressions: Schema.Number,
-	}),
+	summary: DiffSummarySchema,
 	passed: Schema.Boolean,
 });
-export type DiffOutput = Schema.Schema.Type<typeof DiffOutputSchema>;
 
-export const ApiExportSchema = Schema.Struct({
+export interface ApiExport {
+	readonly name: string;
+	readonly kind: string;
+	readonly signature: string;
+	readonly overloads?: readonly string[];
+	readonly hiddenOverloads?: number;
+	readonly interfaceSignature?: string;
+	readonly classSignature?: string;
+	readonly typeSignature?: string;
+	readonly namespaceSummary?: string;
+	readonly namespaceMembers?: readonly string[];
+	readonly location?: string;
+	readonly documentation?: string;
+}
+export const ApiExportSchema: Schema.Codec<ApiExport> = Schema.Struct({
 	name: Schema.String,
 	kind: Schema.String,
 	signature: Schema.String,
@@ -198,9 +341,18 @@ export const ApiExportSchema = Schema.Struct({
 	location: Schema.optionalKey(Schema.String),
 	documentation: Schema.optionalKey(Schema.String),
 });
-export type ApiExport = Schema.Schema.Type<typeof ApiExportSchema>;
 
-export const ApiOutputSchema = Schema.Struct({
+export interface ApiOutput {
+	readonly compiler: CompilerInfo;
+	readonly specifier: string;
+	readonly resolvedFrom: string;
+	readonly totalExports: number;
+	readonly matchedExports: number;
+	readonly truncated: boolean;
+	readonly subpaths?: readonly string[];
+	readonly exports: readonly ApiExport[];
+}
+export const ApiOutputSchema: Schema.Codec<ApiOutput> = Schema.Struct({
 	compiler: CompilerInfoSchema,
 	specifier: Schema.String,
 	resolvedFrom: Schema.String,
@@ -210,18 +362,41 @@ export const ApiOutputSchema = Schema.Struct({
 	subpaths: Schema.optionalKey(Schema.Array(Schema.String)),
 	exports: Schema.Array(ApiExportSchema),
 });
-export type ApiOutput = Schema.Schema.Type<typeof ApiOutputSchema>;
 
-export const EvalDiagnosticSchema = Schema.Struct({
+export type EvalDiagnosticCategory = "error" | "warning" | "suggestion" | "message";
+export const EvalDiagnosticCategorySchema: Schema.Codec<EvalDiagnosticCategory> = Schema.Literals([
+	"error",
+	"warning",
+	"suggestion",
+	"message",
+]);
+
+export interface EvalDiagnostic {
+	readonly line: number;
+	readonly column: number;
+	readonly code: number;
+	readonly category: EvalDiagnosticCategory;
+	readonly message: string;
+}
+export const EvalDiagnosticSchema: Schema.Codec<EvalDiagnostic> = Schema.Struct({
 	line: Schema.Number,
 	column: Schema.Number,
 	code: Schema.Number,
-	category: Schema.Literals(["error", "warning", "suggestion", "message"]),
+	category: EvalDiagnosticCategorySchema,
 	message: Schema.String,
 });
-export type EvalDiagnostic = Schema.Schema.Type<typeof EvalDiagnosticSchema>;
 
-export const EvalOutputSchema = Schema.Struct({
+export interface EvalOutput {
+	readonly compiler: CompilerInfo;
+	readonly resolvedFrom: string;
+	readonly diagnostics: readonly EvalDiagnostic[];
+	readonly errorCount: number;
+	readonly symbols: readonly AuditSymbol[];
+	readonly surfaceCost?: TypeCost;
+	readonly checkCost?: TypeCost;
+	readonly passed: boolean;
+}
+export const EvalOutputSchema: Schema.Codec<EvalOutput> = Schema.Struct({
 	compiler: CompilerInfoSchema,
 	resolvedFrom: Schema.String,
 	diagnostics: Schema.Array(EvalDiagnosticSchema),
@@ -231,16 +406,51 @@ export const EvalOutputSchema = Schema.Struct({
 	checkCost: Schema.optionalKey(TypeCostSchema),
 	passed: Schema.Boolean,
 });
-export type EvalOutput = Schema.Schema.Type<typeof EvalOutputSchema>;
 
-export const CompletionEntrySchema = Schema.Struct({
+export interface CompletionEntry {
+	readonly name: string;
+	readonly kind?: number;
+	readonly sortText?: string;
+	readonly insertText?: string;
+	readonly detail?: string;
+}
+export const CompletionEntrySchema: Schema.Codec<CompletionEntry> = Schema.Struct({
 	name: Schema.String,
 	kind: Schema.optionalKey(Schema.Number),
 	sortText: Schema.optionalKey(Schema.String),
 	insertText: Schema.optionalKey(Schema.String),
 	detail: Schema.optionalKey(Schema.String),
 });
-export type CompletionEntry = Schema.Schema.Type<typeof CompletionEntrySchema>;
+
+export interface CompletionsTargetResult {
+	readonly file: string;
+	readonly line: number;
+	readonly column: number;
+	readonly target?: string;
+	readonly completions: readonly string[];
+	readonly entries: readonly CompletionEntry[];
+	readonly missing?: readonly string[];
+}
+export const CompletionsTargetResultSchema: Schema.Codec<CompletionsTargetResult> = Schema.Struct({
+	file: Schema.String,
+	line: Schema.Number,
+	column: Schema.Number,
+	target: Schema.optionalKey(Schema.String),
+	completions: Schema.Array(Schema.String),
+	entries: Schema.Array(CompletionEntrySchema),
+	missing: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+export interface CompletionsOutput {
+	readonly compiler: CompilerInfo;
+	readonly results: readonly CompletionsTargetResult[];
+	readonly passed: boolean;
+}
+export const CompletionsOutputSchema: Schema.Codec<CompletionsOutput> = Schema.Struct({
+	compiler: CompilerInfoSchema,
+	results: Schema.Array(CompletionsTargetResultSchema),
+	passed: Schema.Boolean,
+});
 
 export const encodeJson = <A, E>(schema: Schema.Codec<A, E>, value: A): string =>
 	JSON.stringify(Schema.encodeSync(schema)(value), null, 2);

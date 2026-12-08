@@ -3,10 +3,36 @@ import path from "node:path";
 import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { FileNotFoundError, TargetParseError } from "../../errors.ts";
-import { DEFAULT_MAX_CHARS, renderEvalCompact } from "../../format/render.ts";
-import { EvalOutputSchema, encodeJson } from "../../schema.ts";
+import {
+	DEFAULT_MAX_CHARS,
+	renderCompletionsCompact,
+	renderEvalCompact,
+} from "../../format/render.ts";
+import { CompletionsOutputSchema, EvalOutputSchema, encodeJson } from "../../schema.ts";
 import { Typeprobe } from "../../services/Typeprobe.ts";
 import { emitStdout, readSharedConfig } from "../shared.ts";
+
+function parseContainsFlags(raw: readonly string[]): string[] {
+	return raw
+		.flatMap((part) => part.split(","))
+		.map((s) => s.trim())
+		.filter((s) => s.length > 0);
+}
+
+function parseLineColCursor(
+	raw: string | undefined,
+): { readonly line: number; readonly column: number } | undefined {
+	if (raw === undefined) return undefined;
+	const m = /^(\d+):(\d+)$/.exec(raw.trim());
+	if (!m) {
+		throw new TargetParseError({
+			input: raw,
+			message: `Invalid --cursor "${raw}" for eval --completions.`,
+			hint: "Pass --cursor as 1-based <line>:<col> (e.g. --cursor 2:24) or embed /*|*/ in the snippet.",
+		});
+	}
+	return { line: Number(m[1]), column: Number(m[2]) };
+}
 
 export const evalCommand = Command.make(
 	"eval",
@@ -51,6 +77,30 @@ export const evalCommand = Command.make(
 			Flag.withDefault(DEFAULT_MAX_CHARS),
 			Flag.withDescription("Cap printed type text in compact output (0 = unlimited)."),
 		),
+		completions: Flag.Boolean("completions").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription(
+				"Inspect TS7 completions at /*|*/ cursor marker in snippet (or --cursor <line>:<col>).",
+			),
+		),
+		cursor: Flag.String("cursor").pipe(
+			Flag.optional,
+			Flag.withDescription(
+				"With --completions: explicit 1-based <line>:<col> cursor position in snippet.",
+			),
+		),
+		contains: Flag.String("contains").pipe(
+			Flag.atLeast(0),
+			Flag.withDescription(
+				"With --completions: assert completion name(s) are present (comma-separated or repeatable); exits 1 if missing.",
+			),
+		),
+		limit: Flag.Int("limit").pipe(
+			Flag.withDefault(50),
+			Flag.withDescription(
+				"With --completions: max completions printed in compact mode (default 50; 0 = all).",
+			),
+		),
 	},
 	(config) =>
 		Effect.gen(function* () {
@@ -93,6 +143,38 @@ export const evalCommand = Command.make(
 					message: "No TypeScript code provided to `typeprobe eval`.",
 					hint: "Pass inline code (`typeprobe eval 'export const x = 1'`), `--file snippet.ts`, or pipe via stdin (`@'...'@ | typeprobe eval`).",
 				});
+			}
+
+			const expectedContains = parseContainsFlags(config.contains);
+			const wantsCompletions =
+				config.completions || expectedContains.length > 0 || snippet.includes("/*|*/");
+			if (wantsCompletions) {
+				const cursor = yield* Effect.try({
+					try: () => parseLineColCursor(Option.getOrUndefined(config.cursor)),
+					catch: (err) => err as TargetParseError,
+				});
+				const output = yield* tp.evalCompletions(snippet, {
+					project: shared.project,
+					line: cursor?.line,
+					column: cursor?.column,
+					contains: expectedContains,
+				});
+				if (shared.format === "json") {
+					yield* emitStdout(encodeJson(CompletionsOutputSchema, output));
+				} else {
+					yield* emitStdout(
+						renderCompletionsCompact(output, {
+							limit: Math.max(0, config.limit),
+							contains: expectedContains,
+						}),
+					);
+				}
+				if (!output.passed) {
+					yield* Effect.sync(() => {
+						process.exitCode = 1;
+					});
+				}
+				return;
 			}
 
 			const output = yield* tp.evalCode(snippet, {

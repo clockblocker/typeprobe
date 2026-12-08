@@ -53,6 +53,43 @@ describe("typeReadabilityIssues", () => {
 		expect(nestedUtility[0]!.text).toBe('Omit<User, "id">');
 	});
 
+	test("exempts Effect Data.TaggedError printed shapes while still catching real leaks inside or outside", () => {
+		// Exact TS7 printed form for `class FileNotFoundError extends Data.TaggedError("FileNotFoundError")<{ ... }>`
+		expect(
+			typeReadabilityIssues(
+				'class FileNotFoundError extends YieldableError & { readonly _tag: "FileNotFoundError"; } & Readonly<{ readonly file: string; readonly message: string; readonly hint: string; }>',
+			),
+		).toEqual([]);
+
+		// Qualified namespace form (e.g. Cause.YieldableError) and empty payload
+		expect(
+			typeReadabilityIssues(
+				'class EmptyError extends Cause.YieldableError & { readonly _tag: "EmptyError"; } & Readonly<{}>',
+			),
+		).toEqual([]);
+
+		// Nested unresolved utility type inside a Data.TaggedError field is STILL caught
+		const nestedUtility = typeReadabilityIssues(
+			'class BadError extends YieldableError & { readonly _tag: "BadError"; } & Readonly<{ readonly user: Omit<User, "id">; }>',
+		);
+		expect(nestedUtility).toHaveLength(1);
+		expect(nestedUtility[0]!.rule).toBe("utility-type");
+		expect(nestedUtility[0]!.text).toBe('Omit<User, "id">');
+
+		// Nested object intersection inside a Data.TaggedError field is STILL caught
+		const nestedIntersection = typeReadabilityIssues(
+			'class MessyError extends YieldableError & { readonly _tag: "MessyError"; } & Readonly<{ readonly user: User & { extra: string }; }>',
+		);
+		expect(nestedIntersection).toHaveLength(1);
+		expect(nestedIntersection[0]!.rule).toBe("object-intersection");
+
+		// Regular User & { extra: string } and Readonly<User> outside Data.TaggedError are STILL flagged
+		expect(typeReadabilityIssues("User & { extra: string }")[0]!.rule).toBe(
+			"object-intersection",
+		);
+		expect(typeReadabilityIssues("Readonly<User>")[0]!.rule).toBe("utility-type");
+	});
+
 	test("flags object intersections while allowing string & {} and allowlist", () => {
 		const issues = typeReadabilityIssues("User & { id: string; }");
 		expect(issues).toHaveLength(1);

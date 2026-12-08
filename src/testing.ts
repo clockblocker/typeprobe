@@ -38,9 +38,12 @@ export {
  */
 export type TestingFile = string | URL;
 
-export interface BaseSelectorOptions {
+export interface ProjectSelectorOption {
 	/** Optional tsconfig.json path (defaults to nearest tsconfig.json). */
 	readonly project?: string;
+}
+
+export interface BaseSelectorOptions extends ProjectSelectorOption {
 	/** Untruncated types by default so snapshots catch any nested drift. */
 	readonly full?: boolean;
 	/** Include JSDoc/TSDoc documentation. */
@@ -70,14 +73,24 @@ export type InferredCompletionsSelector =
 			readonly project?: string;
 	  };
 
-export type InferredTypeIssuesSelector = InferredTypeSelector & {
+export interface IssuesSelectorOptions extends BaseSelectorOptions {
 	readonly rules?: ReadabilityRules;
-};
+}
+
+export type InferredTypeIssuesSelector = TypeTarget & IssuesSelectorOptions;
+
+export interface NamedCostSelector extends ProjectSelectorOption {
+	readonly names: readonly string[];
+}
+
+export interface TargetsCostSelector extends ProjectSelectorOption {
+	readonly targets: readonly TypeTarget[];
+}
 
 export type InferredTypeCostSelector =
-	| (TypeTarget & { readonly project?: string })
-	| { readonly names: readonly string[]; readonly project?: string }
-	| { readonly targets: readonly TypeTarget[]; readonly project?: string };
+	| (TypeTarget & ProjectSelectorOption)
+	| NamedCostSelector
+	| TargetsCostSelector;
 
 export interface TypeExpectations {
 	readonly printed?: string;

@@ -390,6 +390,114 @@ function isReadonlyBroadRecord(
 	});
 }
 
+function unwrapParens(
+	tokens: readonly Token[],
+	start: number,
+	end: number,
+): readonly [number, number] {
+	let s = start;
+	let e = end;
+	while (
+		s < e - 1 &&
+		tokens[s]!.kind === SyntaxKind.OpenParenToken &&
+		findMatchingClose(tokens, s) === e - 1
+	) {
+		s++;
+		e--;
+	}
+	return [s, e];
+}
+
+function isYieldableErrorPart(tokens: readonly Token[], start: number, end: number): boolean {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (s >= e) return false;
+	const last = tokens[e - 1]!;
+	if (last.kind !== SyntaxKind.Identifier || last.text !== "YieldableError") return false;
+	if (e === s + 1) return true;
+	const prev = tokens[e - 2]!;
+	return prev.kind === SyntaxKind.DotToken || prev.kind === SyntaxKind.ExtendsKeyword;
+}
+
+function isTagLiteralObjectPart(tokens: readonly Token[], start: number, end: number): boolean {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (s + 4 >= e || tokens[s]!.kind !== SyntaxKind.OpenBraceToken) return false;
+	if (findMatchingClose(tokens, s) !== e - 1) return false;
+	let cur = s + 1;
+	if (tokens[cur]?.kind === SyntaxKind.ReadonlyKeyword) cur++;
+	if (tokens[cur]?.kind !== SyntaxKind.Identifier || tokens[cur]!.text !== "_tag") return false;
+	cur++;
+	if (tokens[cur]?.kind !== SyntaxKind.ColonToken) return false;
+	cur++;
+	const valKind = tokens[cur]?.kind;
+	if (
+		valKind !== SyntaxKind.StringLiteral &&
+		valKind !== SyntaxKind.NoSubstitutionTemplateLiteral
+	) {
+		return false;
+	}
+	cur++;
+	if (tokens[cur]?.kind === SyntaxKind.SemicolonToken) cur++;
+	return cur === e - 1;
+}
+
+function readonlyPartStartOffset(
+	tokens: readonly Token[],
+	start: number,
+	end: number,
+): number | undefined {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (
+		s + 2 >= e ||
+		tokens[s]!.kind !== SyntaxKind.Identifier ||
+		tokens[s]!.text !== "Readonly" ||
+		tokens[s + 1]!.kind !== SyntaxKind.LessThanToken
+	) {
+		return undefined;
+	}
+	if (findMatchingClose(tokens, s + 1) !== e - 1) return undefined;
+	return tokens[s]!.start;
+}
+
+function isEffectTaggedErrorIntersection(
+	tokens: readonly Token[],
+	parts: ReadonlyArray<readonly [number, number]>,
+): boolean {
+	return (
+		parts.length >= 2 &&
+		parts.some(([pS, pE]) => isYieldableErrorPart(tokens, pS, pE)) &&
+		parts.some(([pS, pE]) => isTagLiteralObjectPart(tokens, pS, pE))
+	);
+}
+
+/**
+ * Collect byte offsets of `Readonly<...>` wrappers that are direct `&`-operands of
+ * an Effect v4 `Data.TaggedError` (`YieldableError & { readonly _tag: "..." } & Readonly<{ ... }>`).
+ */
+function collectTaggedErrorReadonlyOffsets(tokens: readonly Token[]): Set<number> {
+	const offsets = new Set<number>();
+	const visit = (start: number, end: number): void => {
+		if (start >= end) return;
+		for (const [cStart, cEnd] of splitAtSeparators(tokens, start, end)) {
+			const parts = splitTopLevel(tokens, cStart, cEnd, SyntaxKind.AmpersandToken);
+			if (isEffectTaggedErrorIntersection(tokens, parts)) {
+				for (const [pS, pE] of parts) {
+					const roOffset = readonlyPartStartOffset(tokens, pS, pE);
+					if (roOffset !== undefined) offsets.add(roOffset);
+				}
+			}
+			for (let i = cStart; i < cEnd; i++) {
+				const close = findMatchingClose(tokens, i);
+				if (close > i) {
+					visit(i + 1, close);
+					i = close;
+				}
+			}
+		}
+	};
+	visit(0, tokens.length);
+	return offsets;
+}
+
 /**
  * Find every readability & anti-entropy issue in printed TypeScript type text.
  * Uses TS7's scanner, so string/template literals are never mistaken for type syntax.
@@ -411,6 +519,7 @@ export function typeReadabilityIssues(
 	const issues: ReadabilityIssue[] = truncation ? findTruncationIssues(printed, tokens) : [];
 	const flaggedUtilities = new Set(utilityTypes === false ? [] : utilityTypes);
 	const typeParams = collectTypeParameters(tokens);
+	const taggedErrorReadonlyOffsets = collectTaggedErrorReadonlyOffsets(tokens);
 
 	// Track flagged byte ranges per rule so nested duplicates aren't double-reported
 	const utilityRanges: Array<readonly [number, number]> = [];
@@ -444,7 +553,8 @@ export function typeReadabilityIssues(
 				!insideRange(utilityRanges, tok.start) &&
 				tokens[i - 1]?.kind !== SyntaxKind.DotToken &&
 				!spanMentionsTypeParam(tokens, i + 2, close, typeParams) &&
-				!isReadonlyBroadRecord(tokens, i, close)
+				!isReadonlyBroadRecord(tokens, i, close) &&
+				!taggedErrorReadonlyOffsets.has(tok.start)
 			) {
 				const spanText = printed.slice(tok.start, tokens[close]!.end);
 				issues.push({
@@ -466,7 +576,7 @@ export function typeReadabilityIssues(
 			const clauses = splitAtSeparators(tokens, start, end);
 			for (const [cStart, cEnd] of clauses) {
 				const parts = splitTopLevel(tokens, cStart, cEnd, SyntaxKind.AmpersandToken);
-				if (parts.length >= 2) {
+				if (parts.length >= 2 && !isEffectTaggedErrorIntersection(tokens, parts)) {
 					const firstTok = tokens[cStart];
 					const lastTok = tokens[cEnd - 1];
 					if (

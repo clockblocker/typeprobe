@@ -37,6 +37,8 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(res.stdout).toContain("typeprobe hover");
 		expect(res.stdout).toContain("typeprobe api");
 		expect(res.stdout).toContain("typeprobe eval");
+		expect(res.stdout).toContain("Data.TaggedError");
+		expect(res.stdout).toContain("--completions");
 		expect(res.stdout).toContain("Type-Craft & Stopping Rules");
 		expect(res.stdout).toContain("typeprobe/testing");
 
@@ -135,6 +137,8 @@ describe("typeprobe v5 Effect CLI", () => {
 		const topCompact = runCli(["audit", sampleFile, "--sort", "chars", "--top", "2"]);
 		expect(topCompact.exitCode).toBe(0);
 		expect(topCompact.stdout).toContain("more symbols (pass --top 0 for all)");
+		// Inline compact chars & depth metrics: `[Nc, dD]`
+		expect(topCompact.stdout).toMatch(/\[\d[\d,]*c, d\d+\]/);
 
 		// JSON always emits ALL symbols even with --top 2
 		const topJson = runCli([
@@ -310,6 +314,160 @@ describe("typeprobe v5 Effect CLI", () => {
 			);
 		} finally {
 			fs.rmSync(tmpFile, { force: true });
+		}
+	}, 15_000);
+
+	test("hover --completions and eval --completions inspect TS7 cursor autocomplete with --contains gating", () => {
+		const completionsFile = path.join(fixturesDir, "completions.ts");
+
+		// File position target + --contains passing
+		const okCol = runCli([
+			"hover",
+			`${completionsFile}:3:33`,
+			"--completions",
+			"--contains",
+			"coffee,tea",
+			"--format",
+			"json",
+		]);
+		expect(okCol.exitCode).toBe(0);
+		const colJson = JSON.parse(okCol.stdout) as {
+			passed: boolean;
+			results: Array<{ completions: string[]; missing?: string[] }>;
+		};
+		expect(colJson.passed).toBe(true);
+		expect(colJson.results[0]!.completions).toContain("coffee");
+		expect(colJson.results[0]!.completions).toContain("tea");
+
+		// Text target with --cursor start + missing expected completion -> exit 1
+		const missText = runCli([
+			"hover",
+			`${completionsFile}:3:coffee`,
+			"--completions",
+			"--cursor",
+			"start",
+			"--contains",
+			"coffee,notADrink",
+		]);
+		expect(missText.exitCode).toBe(1);
+		expect(missText.stdout).toContain("missing completions: notADrink");
+
+		// eval --completions with inline /*|*/ cursor marker verifying open literal union autocomplete
+		const evalComp = runCli(["eval", "--completions", "--contains", "OPEN,CLOSED"], {
+			stdin: 'type State = "OPEN" | "CLOSED" | (string & {});\nconst s: State = "/*|*/";\n',
+		});
+		expect(evalComp.exitCode).toBe(0);
+		expect(evalComp.stdout).toContain("OPEN");
+		expect(evalComp.stdout).toContain("CLOSED");
+		expect(evalComp.stdout).toContain("contains: ok (OPEN, CLOSED)");
+	}, 15_000);
+
+	test("audit follows barrel re-exports with cycle protection, deduplication, and cost tie-breaking", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-barrel-"));
+		try {
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+						allowImportingTsExtensions: true,
+					},
+					include: ["src/**/*.ts"],
+				}),
+			);
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "leaf.ts"),
+				[
+					"export interface Tiny { readonly a: number; }",
+					"export interface MuchLargerTypeName { readonly alpha: string; readonly beta: number; readonly gamma: boolean; readonly delta: readonly string[]; }",
+					'export * from "./cycle.ts";',
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "cycle.ts"),
+				["export const cycValue = 42 as const;", 'export * from "./leaf.ts";', ""].join(
+					"\n",
+				),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "ns.ts"),
+				'export type NsMode = "fast" | "safe";\n',
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "index.ts"),
+				[
+					'export { Tiny, MuchLargerTypeName } from "./leaf.ts";',
+					'export * from "./cycle.ts";',
+					'export * as Modes from "./ns.ts";',
+					"",
+				].join("\n"),
+			);
+
+			// Auditing barrel alone discovers all re-exported symbols (named, star, namespace) without infinite loop
+			const barrelRes = runCli(
+				[
+					"audit",
+					path.join(tmpDir, "src", "index.ts"),
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--cost",
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(barrelRes.exitCode).toBe(0);
+			const barrelJson = JSON.parse(barrelRes.stdout) as {
+				files: Array<{
+					symbols: Array<{
+						name: string;
+						definedIn?: string;
+						metrics: { chars: number };
+						cost?: { instantiations: number };
+					}>;
+				}>;
+			};
+			const syms = barrelJson.files[0]!.symbols;
+			const names = syms.map((s) => s.name);
+			expect(names).toContain("Tiny");
+			expect(names).toContain("MuchLargerTypeName");
+			expect(names).toContain("cycValue");
+			expect(names).toContain("Modes.NsMode");
+			// On 0-inst ties under --sort cost, larger chars sorts before smaller chars!
+			const largeIdx = names.indexOf("MuchLargerTypeName");
+			const tinyIdx = names.indexOf("Tiny");
+			expect(largeIdx).toBeLessThan(tinyIdx);
+
+			// Auditing barrel + leaf together deduplicates leaf symbols (reported once in leaf.ts, not duplicated in index.ts)
+			const dedupRes = runCli(
+				[
+					"audit",
+					path.join(tmpDir, "src", "index.ts"),
+					path.join(tmpDir, "src", "leaf.ts"),
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(dedupRes.exitCode).toBe(0);
+			const dedupJson = JSON.parse(dedupRes.stdout) as {
+				files: Array<{ file: string; symbols: Array<{ name: string }> }>;
+			};
+			const indexFile = dedupJson.files.find((f) => f.file.endsWith("index.ts"))!;
+			const leafFile = dedupJson.files.find((f) => f.file.endsWith("leaf.ts"))!;
+			expect(leafFile.symbols.map((s) => s.name)).toContain("Tiny");
+			expect(indexFile.symbols.map((s) => s.name)).not.toContain("Tiny");
+			expect(indexFile.symbols.map((s) => s.name)).toContain("cycValue");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	}, 15_000);
 

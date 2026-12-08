@@ -46,11 +46,11 @@ Shared flags on all commands: `-p, --project <tsconfig>` and `-f, --format compa
 
 | Command | Purpose |
 | --- | --- |
-| `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) for readability (`--readable`), `any` leaks (`--no-any`), printed size (`--max-type-chars`), complexity (`--max-nodes`, `--max-depth`), and deterministic TS6 instantiation budgets (`--cost`, `--max-instantiations`, `--max-types`, `--max-total-instantiations`, `--max-check-instantiations`). Defaults to `--top 30` in compact mode with issues floated first; `--cost` reports both `surface` and `check` body cost. |
+| `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) — follows barrel re-exports (`export { ... } from`, `export * from`, `export * as Ns from`) with cycle protection & deduplication. Gates readability (`--readable`), `any` leaks (`--no-any`), printed size (`--max-type-chars`), complexity (`--max-nodes`, `--max-depth`), and TS6 instantiation budgets (`--cost`, `--max-instantiations`, `--max-types`, `--max-total-instantiations`, `--max-check-instantiations`). Defaults to `--top 30` with issues first, inline `[... \| 1,356c, d3]` size/depth metrics, `cost` tie-breaking by `chars` → `nodes` → `name`, and both `surface` + `check` body cost. |
 | `typeprobe diff [base-ref]` | Semantic diff of exported type surfaces between `base-ref` (default `HEAD`) and the working tree in memory via TS7's virtual FS overlay — zero repo mutations. Pass `--fail-on-regressions` to exit `1` on new readability issues or `any` leaks. |
-| `typeprobe hover <target...>` | Inspect 1 or many targets in one warm TS7 session (`<file>:<name>`, `<file>:<name>:<line>`, `<file>:<line>:<text>`, `<file>:<line>:<col>`). Always reports structural metrics and readability issues (`--readable` gates exit `1`). |
+| `typeprobe hover <target...>` | Inspect 1 or many targets in one warm TS7 session (`<file>:<name>`, `<file>:<name>:<line>`, `<file>:<line>:<text>`, `<file>:<line>:<col>`). Always reports structural metrics and readability issues (`--readable` gates exit `1`). Pass `--completions [--cursor end\|start\|N] [--contains a,b]` to inspect or gate TS7 LSP cursor completions directly from the CLI. |
 | `typeprobe api <specifier\|dir\|file> [symbol...]` | Explore TS7-resolved exports of installed packages (`effect/Schema`, `effect/cli`), package dirs, or local modules in ONE session. Full AST `<TypeParams>` + `extends` headers, own members by default (`--inherited` opt-in), merged facets, and >3-overload collapsing (`Codec.pipe --full` to expand). |
-| `typeprobe eval [code]` | Type-check and inspect a snippet in memory inside the project's real `tsconfig.json` & `node_modules` (auto-reads piped stdin, `-`, `--stdin`, or `--file <path>`). Exits `1` on diagnostics or `--readable` failures. |
+| `typeprobe eval [code]` | Type-check, inspect, or test cursor completions (`/*\|*/` marker + `--completions --contains a,b`) on a snippet in memory inside the project's real `tsconfig.json` & `node_modules` (auto-reads piped stdin, `-`, `--stdin`, or `--file <path>`). Exits `1` on diagnostics, `--readable`, or missing `--contains` failures. |
 | `typeprobe guide` | Print the intent-driven agent cheat sheet + Type-Craft rules, copy-paste `typeprobe/testing` reference (`--testing`), or 3-line `AGENTS.md` snippet (`--agents-md`). |
 
 ### Examples
@@ -67,6 +67,9 @@ typeprobe api effect/Schema Codec Decoder Opaque Struct Struct.Fields -p tsconfi
 
 # Evaluate a snippet via stdin inside the project's real tsconfig & node_modules
 echo 'import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String })' | typeprobe eval -p tsconfig.json
+
+# Verify open-union autocomplete directly via CLI (no test file needed)
+echo 'type State = "OPEN" | "CLOSED" | (string & {}); const s: State = "/*|*/";' | typeprobe eval --completions --contains OPEN,CLOSED
 ```
 
 ### Drop-in `AGENTS.md` Snippet

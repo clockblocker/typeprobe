@@ -2,6 +2,7 @@ import path from "node:path";
 import type {
 	ApiOutput,
 	AuditOutput,
+	CompletionsOutput,
 	DiffOutput,
 	EvalOutput,
 	HoverOutput,
@@ -192,12 +193,14 @@ export function renderAuditCompact(
 		const visible = top > 0 && f.symbols.length > top ? f.symbols.slice(0, top) : f.symbols;
 		for (const sym of visible) {
 			const sig = capText(sym.signature, maxChars);
+			const sizePart = `${fmtNum(sym.metrics.chars)}c, d${sym.metrics.depth}`;
 			const costBadge = sym.cost
-				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types]`
-				: ` [${sym.metrics.nodes}n/d${sym.metrics.depth}]`;
+				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types | ${sizePart}]`
+				: ` [${sizePart}]`;
 			const expTag = sym.exported ? "" : " local";
+			const locTag = sym.definedIn ? `${relPath(sym.definedIn)}:${sym.line}` : `L${sym.line}`;
 			lines.push(
-				`- ${sym.name} (${sym.kind}${expTag}, L${sym.line})${costBadge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
+				`- ${sym.name} (${sym.kind}${expTag}, ${locTag})${costBadge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
 			);
 			for (const issue of sym.issues) {
 				lines.push(`    ! [${issue.rule}] ${issue.message}`);
@@ -402,9 +405,10 @@ export function renderEvalCompact(
 		const sLines = [`## Inferred Types${costSuffix}`];
 		for (const sym of output.symbols) {
 			const sig = capText(sym.signature, maxChars);
+			const sizePart = `${fmtNum(sym.metrics.chars)}c, d${sym.metrics.depth}`;
 			const badge = sym.cost
-				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types]`
-				: ` [${sym.metrics.nodes}n/d${sym.metrics.depth}]`;
+				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types | ${sizePart}]`
+				: ` [${sizePart}]`;
 			sLines.push(
 				`- ${sym.name} (${sym.kind}, L${sym.line})${badge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
 			);
@@ -422,4 +426,39 @@ export function renderEvalCompact(
 	}
 
 	return sections.join("\n\n");
+}
+
+export function renderCompletionsCompact(
+	output: CompletionsOutput,
+	options: { readonly limit?: number; readonly contains?: readonly string[] } = {},
+): string {
+	const limit = options.limit ?? 50;
+	const expected = options.contains ?? [];
+	const blocks: string[] = [];
+
+	for (const res of output.results) {
+		const loc = `${relPath(res.file)}:${res.line}:${res.column}`;
+		const total = res.completions.length;
+		const lines = [`# ${loc} (${total} completion${total === 1 ? "" : "s"})`];
+		if (total === 0) {
+			lines.push("(none)");
+		} else {
+			const shown =
+				limit > 0 && total > limit ? res.completions.slice(0, limit) : res.completions;
+			lines.push(shown.join(", "));
+			if (shown.length < total) {
+				lines.push(
+					`… and ${total - shown.length} more completions (pass --limit 0 for all)`,
+				);
+			}
+		}
+		if (res.missing && res.missing.length > 0) {
+			lines.push(`! missing completions: ${res.missing.join(", ")}`);
+		} else if (expected.length > 0) {
+			lines.push(`contains: ok (${expected.join(", ")})`);
+		}
+		blocks.push(lines.join("\n"));
+	}
+
+	return blocks.join("\n\n");
 }

@@ -28,7 +28,8 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 - Never game \`--cost\` by erasing compile-time verification (\`as unknown as\`, \`Record<string, AnySchema>\`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin \`CodecLike\` / mapped wrappers if Effect's full \`Schema.Codec\` hierarchy is hot).
 - Stopping rule: once readability issues = \`0\`, \`surface\` cost is low (\`<1k\` inst/module), and \`tsc\` check time is fast, stop micro-optimizing \`check\` cost.
 
-## \`typeprobe/testing\` (run \`typeprobe guide --testing\` for copy-paste example + options)
+## \`typeprobe/testing\` (run \`typeprobe guide --testing\` for copy-paste example, portability rule & result shapes)
+- **Portability**: only import \`typeprobe/testing\` if \`typeprobe\` is already in \`package.json\` — never add a local \`file:\` dependency (use CLI \`audit\` / \`hover --completions\` / \`eval --completions\` otherwise).
 - \`await expectType(file, { name | line+text | line+column, printed?, readable?, noAny?, maxChars?, maxNodes?, maxDepth?, maxInstantiations?, maxTypes?, project? })\`
 - \`await expectTypes(file, { types: [...], readable?, noAny?, maxInstantiations?, maxTypes?, project? })\`
 - \`await inferredType(file, target)\` | \`await inferredTypeInfo(file, target)\` | \`await inferredTypeCost(file, target | { names } | { targets })\` | \`await inferredCompletions(file, { line, text, cursor? })\` | \`await inferredTypeIssues(file, target)\`
@@ -38,6 +39,11 @@ Sub-guides: \`typeprobe guide --testing\` | \`typeprobe guide --agents-md\`.
 `;
 
 const TESTING_GUIDE = `# typeprobe/testing — Async Type-Testing Quick Reference
+
+## Portability Rule (Read First)
+- If the target repo does **NOT** already depend on \`typeprobe\` in \`package.json\`, **do NOT add a local \`file:\` / path dependency** just to write tests (it breaks \`bun install\` on CI and other machines).
+- Instead, use the \`typeprobe\` CLI (\`typeprobe audit --readable --no-any --cost\`, \`typeprobe hover <file>:<line>:<col> --completions --contains ...\`, \`typeprobe eval --completions --contains ...\`) or \`tsc --noEmit\` in tests (guard CLI tests on \`typeprobe\` being on \`PATH\`).
+- When a repo *does* depend on \`typeprobe\`, inspect its exact API with \`typeprobe api typeprobe/testing\` or \`typeprobe api typeprobe\` instead of reading \`typeprobe\` source files.
 
 \`\`\`ts
 import { expect, test } from "bun:test";
@@ -59,6 +65,16 @@ test("public types stay readable and cheap", async () => {
 - **ReadabilityRules**: \`{ utilityTypes?: string[] | false, objectIntersections?: boolean, truncation?: boolean, noAny?: boolean, maxChars?: number, allow?: string[] }\`
 - **inferredCompletions**: \`{ line, text, occurrence?, cursor?: "end" | "start", project? }\` or \`{ line, column, project? }\`
 - **inferredTypeCost**: single target -> \`{ instantiations, types }\`, \`{ names: [...] }\` -> \`Record<string, TypeCost>\`, \`{ targets: [...] }\` -> \`TypeCost[]\`
+
+## Programmatic \`Typeprobe\` Service Result Shapes (\`import { Typeprobe, TypeprobeLive } from "typeprobe"\`)
+- \`Typeprobe.audit(inputs, opts)\` -> \`AuditOutput\`:
+  - \`passed: boolean\`, \`violations: { file?, symbol?, line?, gate, message }[]\`, \`files: AuditFile[]\`, \`projectCost?\`, \`compiler\`
+  - \`files[i]\` (\`AuditFile\`): \`{ file, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?: { instantiations, types }, checkCost?: { instantiations, types }, symbols: AuditSymbol[] }\`
+    *(exported surface cost is \`files[i].combinedCost?.instantiations\`, body check cost is \`files[i].checkCost?.instantiations\`, issue count is \`files[i].totals.issues\`)*
+  - \`files[i].symbols[j]\` (\`AuditSymbol\`): \`{ name, kind, exported, line, column, definedIn?, signature, issues, metrics: chars, nodes, depth, unionMembers, intersections , cost?: instantiations, types }\`
+- \`Typeprobe.evalCode(code, opts)\` -> \`{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost? }\`
+- \`Typeprobe.completionsAtTargets(targets, opts)\` / \`evalCompletions(code, opts)\` -> \`{ passed, results: file, line, column, completions: string[], entries, missing? [] }\`
+- Discover full signatures anytime via \`typeprobe api typeprobe\` or \`typeprobe api typeprobe/testing\`.
 `;
 
 const AGENTS_MD_SNIPPET = `## TypeScript Inspection (\`typeprobe\`)

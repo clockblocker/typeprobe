@@ -46,6 +46,10 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(testing.exitCode).toBe(0);
 		expect(testing.stdout).toContain("expectType");
 		expect(testing.stdout).toContain("ReadabilityRules");
+		expect(testing.stdout).toContain("Portability Rule");
+		expect(testing.stdout).toContain("combinedCost");
+		expect(testing.stdout).toContain("checkCost");
+		expect(testing.stdout).toContain("typeprobe api typeprobe");
 
 		const agentsMd = runCli(["guide", "--agents-md"]);
 		expect(agentsMd.exitCode).toBe(0);

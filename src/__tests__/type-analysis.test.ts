@@ -14,6 +14,8 @@ import {
 	sortUnionMembers,
 	typeReadabilityIssues,
 } from "../core/type-analysis.ts";
+import { renderAuditCompact } from "../format/render.ts";
+import type { AuditOutput, ReadabilityIssue } from "../schema.ts";
 
 describe("typeReadabilityIssues", () => {
 	test("flags unresolved utility types but ignores type parameters and string literals", () => {
@@ -141,6 +143,92 @@ describe("typeReadabilityIssues", () => {
 		expect(bigIssues.some((i) => i.rule === "oversized")).toBe(true);
 		expect(DEFAULT_UTILITY_TYPES).toContain("Omit");
 	});
+
+	test("truncates huge type excerpts in issue messages while keeping full issue.text intact", () => {
+		const bigBody = Array.from({ length: 40 }, (_, i) => `readonly field${i}: string`).join(
+			"; ",
+		);
+		const hugeUtility = `Omit<{ ${bigBody} }, "field0">`;
+		const uIssues = typeReadabilityIssues(hugeUtility);
+		expect(uIssues).toHaveLength(1);
+		expect(uIssues[0]!.text).toBe(hugeUtility);
+		expect(uIssues[0]!.message.length).toBeLessThan(260);
+		expect(uIssues[0]!.message).toContain("…");
+
+		const hugeInter = `BaseModel & { ${bigBody} }`;
+		const iIssues = typeReadabilityIssues(hugeInter);
+		expect(iIssues).toHaveLength(1);
+		expect(iIssues[0]!.text).toBe(hugeInter);
+		expect(iIssues[0]!.message.length).toBeLessThan(260);
+		expect(iIssues[0]!.message).toContain("…");
+	});
+
+	test("renderAuditCompact collapses repeated issues and caps huge violation walls", () => {
+		const repeatedIssues: ReadabilityIssue[] = [
+			...Array.from({ length: 50 }, (_, i) => ({
+				rule: "utility-type" as const,
+				text: 'Pick<User, "id">',
+				offset: i * 10,
+				message:
+					'Pick<User, "id"> is unresolved: TypeScript printed Pick<...> instead of the type it produces.',
+			})),
+			...Array.from({ length: 20 }, (_, i) => ({
+				rule: "object-intersection" as const,
+				text: `Type${i} & { x: number }`,
+				offset: 1000 + i * 10,
+				message: `Type${i} & { x: number } intersects an object type; a single flattened object type reads better.`,
+			})),
+		];
+		const auditOut: AuditOutput = {
+			compiler: { name: "typescript", version: "7.0.2", exePath: "tsc", source: "project" },
+			files: [
+				{
+					file: "src/noisy.ts",
+					symbols: [
+						{
+							name: "GiantType",
+							kind: "type",
+							exported: true,
+							line: 1,
+							column: 13,
+							signature: "type GiantType = unknown",
+							issues: repeatedIssues,
+							metrics: {
+								chars: 24,
+								nodes: 4,
+								depth: 1,
+								unionMembers: 0,
+								intersections: 0,
+							},
+						},
+					],
+					totals: {
+						symbols: 1,
+						issues: repeatedIssues.length,
+						chars: 24,
+						nodes: 4,
+						maxDepth: 1,
+						maxUnion: 0,
+					},
+				},
+			],
+			passed: false,
+			violations: repeatedIssues.map((i) => ({
+				file: "src/noisy.ts",
+				symbol: "GiantType",
+				line: 1,
+				gate: i.rule,
+				message: i.message,
+			})),
+		};
+
+		const rendered = renderAuditCompact(auditOut);
+		expect(rendered).toContain("(×50)");
+		expect(rendered).toContain("more issues on GiantType");
+		expect(rendered).toContain("Gate Violations (70: 50 utility-type, 20 object-intersection)");
+		expect(rendered).toContain("(×20)");
+		expect(rendered.split("\n").length).toBeLessThan(20);
+	});
 });
 
 describe("computeTypeMetrics & sortUnionMembers", () => {
@@ -231,30 +319,66 @@ describe("target parsing, text targets, candidates, and package entrypoints", ()
 		}
 	});
 
-	test("resolveAuditInputs resolves conditional package.json exports (convex/bun/types)", () => {
+	test("resolveAuditInputs picks one source .ts entrypoint per subpath over dist/*.d.ts and falls back to types-only .d.ts", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-pkg-"));
 		try {
 			fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+			fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
 			fs.writeFileSync(path.join(dir, "src", "index.ts"), "export const a = 1;\n");
-			fs.writeFileSync(path.join(dir, "src", "convex.ts"), "export const b = 2;\n");
+			fs.writeFileSync(
+				path.join(dir, "dist", "index.d.ts"),
+				"export declare const a: number;\n",
+			);
+			fs.writeFileSync(
+				path.join(dir, "src", "types.ts"),
+				"export interface Foo { id: string }\n",
+			);
+			fs.writeFileSync(
+				path.join(dir, "dist", "types.d.ts"),
+				"export interface Foo { id: string }\n",
+			);
+			fs.writeFileSync(
+				path.join(dir, "dist", "only-dts.d.ts"),
+				"export declare const z: string;\n",
+			);
 			fs.writeFileSync(
 				path.join(dir, "package.json"),
 				JSON.stringify({
 					name: "@battery/demo",
 					exports: {
 						".": {
-							convex: "./src/convex.ts",
 							bun: "./src/index.ts",
-							default: "./src/index.ts",
+							convex: "./src/index.ts",
+							types: "./dist/index.d.ts",
+							import: "./dist/index.js",
+							default: "./dist/index.js",
 						},
+						"./types": {
+							types: "./dist/types.d.ts",
+							bun: "./src/types.ts",
+							convex: "./src/types.ts",
+						},
+						"./only-dts": {
+							types: "./dist/only-dts.d.ts",
+							import: "./dist/only-dts.js",
+						},
+						"./package.json": "./package.json",
 					},
 				}),
 			);
 			const fromDir = resolveAuditInputs([dir]);
-			expect(fromDir.map((f) => path.basename(f)).sort()).toEqual(["convex.ts", "index.ts"]);
+			expect(fromDir.map((f) => path.relative(dir, f).replace(/\\/g, "/")).sort()).toEqual([
+				"dist/only-dts.d.ts",
+				"src/index.ts",
+				"src/types.ts",
+			]);
 
 			const fromPkg = resolveAuditInputs([path.join(dir, "package.json")]);
-			expect(fromPkg.map((f) => path.basename(f)).sort()).toEqual(["convex.ts", "index.ts"]);
+			expect(fromPkg.map((f) => path.relative(dir, f).replace(/\\/g, "/")).sort()).toEqual([
+				"dist/only-dts.d.ts",
+				"src/index.ts",
+				"src/types.ts",
+			]);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

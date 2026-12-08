@@ -2,15 +2,112 @@ import path from "node:path";
 import type {
 	ApiOutput,
 	AuditOutput,
+	AuditViolation,
 	CompletionsOutput,
 	DiffOutput,
 	EvalOutput,
 	HoverOutput,
 	HoverResult,
+	ReadabilityIssue,
 } from "../schema.ts";
 
 export const DEFAULT_MAX_CHARS = 4000;
 const MAX_LISTED_OVERLOADS = 3;
+const MAX_INLINE_ISSUES = 5;
+const MAX_HOVER_ISSUES = 10;
+const MAX_GATE_VIOLATIONS = 15;
+
+function summarizeCompactIssues(
+	issues: readonly ReadabilityIssue[],
+	limit: number,
+	subject: string,
+	indent: string,
+): string[] {
+	if (issues.length === 0) return [];
+	const grouped: Array<{ readonly rule: string; readonly message: string; count: number }> = [];
+	const byKey = new Map<
+		string,
+		{ readonly rule: string; readonly message: string; count: number }
+	>();
+	for (const issue of issues) {
+		const key = `${issue.rule}\0${issue.message}`;
+		const hit = byKey.get(key);
+		if (hit) {
+			hit.count++;
+		} else {
+			const entry = { rule: issue.rule, message: issue.message, count: 1 };
+			byKey.set(key, entry);
+			grouped.push(entry);
+		}
+	}
+	const visible = limit > 0 && grouped.length > limit ? grouped.slice(0, limit) : grouped;
+	const shownCount = visible.reduce((sum, g) => sum + g.count, 0);
+	const out = visible.map((g) => {
+		const repeat = g.count > 1 ? ` (×${g.count})` : "";
+		return `${indent}! [${g.rule}] ${g.message}${repeat}`;
+	});
+	const remaining = issues.length - shownCount;
+	if (remaining > 0) {
+		out.push(
+			`${indent}… and ${fmtNum(remaining)} more issue${remaining === 1 ? "" : "s"} on ${subject} (pass --format json for all)`,
+		);
+	}
+	return out;
+}
+
+const READABILITY_GATES = new Set(["utility-type", "object-intersection", "truncation"]);
+
+function renderGateViolationsCompact(violations: readonly AuditViolation[]): string {
+	const countsByGate = new Map<string, number>();
+	for (const v of violations) {
+		countsByGate.set(v.gate, (countsByGate.get(v.gate) ?? 0) + 1);
+	}
+	const breakdown = [...countsByGate.entries()]
+		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+		.map(([gate, n]) => `${fmtNum(n)} ${gate}`)
+		.join(", ");
+
+	// Deduplicate readability violations per (gate, file, symbol) so one noisy symbol never crowds out other failing symbols;
+	// keep budget/non-readability violations first and exact.
+	const grouped: Array<{ readonly v: AuditViolation; count: number }> = [];
+	const byKey = new Map<string, { readonly v: AuditViolation; count: number }>();
+	for (const v of violations) {
+		const key = READABILITY_GATES.has(v.gate)
+			? `${v.gate}\0${v.file ?? ""}\0${v.symbol ?? ""}`
+			: `${v.gate}\0${v.file ?? ""}\0${v.symbol ?? ""}\0${v.message}`;
+		const hit = byKey.get(key);
+		if (hit) {
+			hit.count++;
+		} else {
+			const entry = { v, count: 1 };
+			byKey.set(key, entry);
+			grouped.push(entry);
+		}
+	}
+	grouped.sort((a, b) => {
+		const aRead = READABILITY_GATES.has(a.v.gate) ? 1 : 0;
+		const bRead = READABILITY_GATES.has(b.v.gate) ? 1 : 0;
+		return aRead - bRead || b.count - a.count;
+	});
+
+	const visible = grouped.slice(0, MAX_GATE_VIOLATIONS);
+	const shownTotal = visible.reduce((sum, g) => sum + g.count, 0);
+	const lines = [`## Gate Violations (${fmtNum(violations.length)}: ${breakdown})`];
+	for (const { v, count } of visible) {
+		const where = v.file
+			? `${relPath(v.file)}${v.line ? `:${v.line}` : ""}${v.symbol ? ` (${v.symbol})` : ""}`
+			: "project";
+		const repeat = count > 1 ? ` (×${count})` : "";
+		lines.push(`- [${v.gate}] ${where}: ${v.message}${repeat}`);
+	}
+	const remaining = violations.length - shownTotal;
+	if (remaining > 0) {
+		lines.push(
+			`  … and ${fmtNum(remaining)} more violation${remaining === 1 ? "" : "s"} (pass --format json for full list)`,
+		);
+	}
+	return lines.join("\n");
+}
 
 export function capText(
 	text: string,
@@ -130,9 +227,7 @@ function renderSingleHover(
 
 	if (res.issues && res.issues.length > 0) {
 		lines.push(`readability: ${res.issues.length} issue${res.issues.length === 1 ? "" : "s"}`);
-		for (const issue of res.issues) {
-			lines.push(`  ! [${issue.rule}] ${issue.message}`);
-		}
+		lines.push(...summarizeCompactIssues(res.issues, MAX_HOVER_ISSUES, res.name ?? loc, "  "));
 	} else if (options.showOkReadability) {
 		lines.push("readability: ok");
 	}
@@ -202,9 +297,7 @@ export function renderAuditCompact(
 			lines.push(
 				`- ${sym.name} (${sym.kind}${expTag}, ${locTag})${costBadge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
 			);
-			for (const issue of sym.issues) {
-				lines.push(`    ! [${issue.rule}] ${issue.message}`);
-			}
+			lines.push(...summarizeCompactIssues(sym.issues, MAX_INLINE_ISSUES, sym.name, "    "));
 		}
 
 		if (visible.length < f.symbols.length) {
@@ -224,16 +317,7 @@ export function renderAuditCompact(
 	}
 
 	if (!output.passed) {
-		const vLines = [
-			`## Gate Violations (${output.violations.length})`,
-			...output.violations.map((v) => {
-				const where = v.file
-					? `${relPath(v.file)}${v.line ? `:${v.line}` : ""}${v.symbol ? ` (${v.symbol})` : ""}`
-					: "project";
-				return `- [${v.gate}] ${where}: ${v.message}`;
-			}),
-		];
-		sections.push(vLines.join("\n"));
+		sections.push(renderGateViolationsCompact(output.violations));
 	}
 
 	return sections.join("\n\n");
@@ -412,9 +496,7 @@ export function renderEvalCompact(
 			sLines.push(
 				`- ${sym.name} (${sym.kind}, L${sym.line})${badge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
 			);
-			for (const issue of sym.issues) {
-				sLines.push(`    ! [${issue.rule}] ${issue.message}`);
-			}
+			sLines.push(...summarizeCompactIssues(sym.issues, MAX_INLINE_ISSUES, sym.name, "    "));
 		}
 		sections.push(sLines.join("\n"));
 	} else if (costParts.length > 0) {

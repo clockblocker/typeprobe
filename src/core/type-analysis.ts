@@ -498,6 +498,14 @@ function collectTaggedErrorReadonlyOffsets(tokens: readonly Token[]): Set<number
 	return offsets;
 }
 
+const MAX_ISSUE_EXCERPT_CHARS = 140;
+
+function formatIssueExcerpt(spanText: string): string {
+	const flat = singleLine(spanText);
+	if (flat.length <= MAX_ISSUE_EXCERPT_CHARS) return flat;
+	return `${flat.slice(0, MAX_ISSUE_EXCERPT_CHARS - 1).trimEnd()}…`;
+}
+
 /**
  * Find every readability & anti-entropy issue in printed TypeScript type text.
  * Uses TS7's scanner, so string/template literals are never mistaken for type syntax.
@@ -561,7 +569,7 @@ export function typeReadabilityIssues(
 					rule: "utility-type",
 					text: spanText,
 					offset: tok.start,
-					message: `${spanText} is unresolved: TypeScript printed ${tok.text}<...> instead of the type it produces.`,
+					message: `${formatIssueExcerpt(spanText)} is unresolved: TypeScript printed ${tok.text}<...> instead of the type it produces.`,
 				});
 				utilityRanges.push([tok.start, tokens[close]!.end]);
 			}
@@ -590,7 +598,7 @@ export function typeReadabilityIssues(
 							rule: "object-intersection",
 							text: spanText,
 							offset: firstTok.start,
-							message: `${spanText} intersects an object type; a single flattened object type reads better.`,
+							message: `${formatIssueExcerpt(spanText)} intersects an object type; a single flattened object type reads better.`,
 						});
 						intersectionRanges.push([firstTok.start, lastTok.end]);
 					}

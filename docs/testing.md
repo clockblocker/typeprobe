@@ -2,6 +2,8 @@
 
 `typeprobe/testing` ships clean `async` type-surface assertions for `bun:test` and Effect tests — no synchronous worker-thread (`Atomics.wait`) hacks, backed by a single shared idle-unref'd TS7 session per test process.
 
+> **Portability Rule:** If the target repository does **not** already depend on `typeprobe` in `package.json`, do **not** add a local `file:` or path dependency just to write tests (it breaks `bun install` on CI and other machines). Instead, run the `typeprobe` CLI (`audit --readable --no-any --cost`, `hover --completions --contains ...`, `eval --completions --contains ...`) or `tsc --noEmit` in tests (guarding CLI tests on `typeprobe` being on `PATH`). When a repo *does* depend on `typeprobe`, inspect its exact exports with `typeprobe api typeprobe/testing` or `typeprobe api typeprobe`.
+
 ## Quick Example (`bun:test`)
 
 ```ts
@@ -207,6 +209,12 @@ const program = Effect.gen(function* () {
 
 const passed = await Effect.runPromise(program.pipe(Effect.provide(TypeprobeLive)));
 ```
+
+Key fields on `AuditOutput` (verify any field via `typeprobe api typeprobe AuditOutput AuditFile AuditSymbol`):
+
+- `output.passed` (`boolean`), `output.violations` (`readonly AuditViolation[]`), `output.files` (`readonly AuditFile[]`), `output.projectCost?`
+- `output.files[i]`: `file`, `totals` (`{ symbols, issues, chars, nodes, maxDepth, maxUnion }`), `combinedCost?` (`{ instantiations, types }` — exported surface cost), `checkCost?` (`{ instantiations, types }` — body check cost), `symbols` (`readonly AuditSymbol[]`)
+- `output.files[i].symbols[j]`: `name`, `kind`, `exported`, `line`, `column`, `definedIn?`, `signature`, `issues`, `metrics`, `cost?` (`{ instantiations, types }`)
 
 ---
 

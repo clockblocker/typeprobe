@@ -4,9 +4,92 @@ import { FileNotFoundError } from "../errors.ts";
 import { nameDistance } from "./candidates.ts";
 
 const TS_EXT_RE = /\.[cm]?tsx?$/i;
+const DTS_EXT_RE = /\.d\.[cm]?ts$/i;
+const DIST_PATH_RE = /(?:^|\/)(?:dist|build|out)(?:\/|$)/i;
 const SOURCE_OR_DTS_RE = /\.[cm]?[jt]sx?$/i;
 const TEST_FILE_RE =
 	/(?:^|[\\/])(?:__tests__|\.test\.|\.spec\.|test[\\/])|\.(?:test|spec)\.[cm]?tsx?$/i;
+
+const SOURCE_CONDITION_PRIORITY: readonly string[] = [
+	"source",
+	"bun",
+	"convex",
+	"development",
+	"import",
+	"default",
+];
+
+interface ExportTargetCandidate {
+	readonly rel: string;
+	readonly abs: string;
+	readonly condition?: string;
+	readonly order: number;
+}
+
+function conditionRank(condition: string | undefined): number {
+	if (!condition) return SOURCE_CONDITION_PRIORITY.length;
+	if (condition === "types") return SOURCE_CONDITION_PRIORITY.length + 2;
+	const idx = SOURCE_CONDITION_PRIORITY.indexOf(condition);
+	return idx >= 0 ? idx : SOURCE_CONDITION_PRIORITY.length + 1;
+}
+
+function rankExportCandidate(c: ExportTargetCandidate): readonly [number, number, number] {
+	const norm = c.rel.replace(/\\/g, "/");
+	const isDts = DTS_EXT_RE.test(norm);
+	const isDist = DIST_PATH_RE.test(norm);
+	const tier = !isDts && !isDist && c.condition !== "types" ? 0 : !isDts ? 1 : 2;
+	return [tier, conditionRank(c.condition), c.order];
+}
+
+function collectConditionCandidates(
+	val: unknown,
+	dir: string,
+	condition: string | undefined,
+	out: ExportTargetCandidate[],
+): void {
+	if (typeof val === "string") {
+		if (!val || val.includes("*") || val.endsWith(".json")) return;
+		out.push({
+			rel: val,
+			abs: path.resolve(dir, val),
+			condition,
+			order: out.length,
+		});
+		return;
+	}
+	if (Array.isArray(val)) {
+		for (const item of val) collectConditionCandidates(item, dir, condition, out);
+		return;
+	}
+	if (typeof val === "object" && val !== null) {
+		for (const [k, child] of Object.entries(val as Record<string, unknown>)) {
+			collectConditionCandidates(child, dir, k, out);
+		}
+	}
+}
+
+function pickBestTarget(
+	val: unknown,
+	dir: string,
+	options: { readonly requireExistingTs: boolean },
+): ExportTargetCandidate | undefined {
+	const all: ExportTargetCandidate[] = [];
+	collectConditionCandidates(val, dir, undefined, all);
+	const filtered = all.filter((c) => {
+		if (options.requireExistingTs) {
+			if (!TS_EXT_RE.test(c.rel)) return false;
+			return fs.existsSync(c.abs) && fs.statSync(c.abs).isFile();
+		}
+		return SOURCE_OR_DTS_RE.test(c.rel);
+	});
+	if (filtered.length === 0) return undefined;
+	filtered.sort((a, b) => {
+		const [aTier, aCond, aOrd] = rankExportCandidate(a);
+		const [bTier, bCond, bOrd] = rankExportCandidate(b);
+		return aTier - bTier || aCond - bCond || aOrd - bOrd;
+	});
+	return filtered[0];
+}
 
 export interface PackageExportEntry {
 	readonly subpath: string;
@@ -36,29 +119,9 @@ export function readPackageExportMap(packageJsonPath: string): {
 	const entries: PackageExportEntry[] = [];
 
 	const pickTarget = (val: unknown): string | undefined => {
-		if (typeof val === "string") return val;
-		if (Array.isArray(val)) {
-			for (const item of val) {
-				const found = pickTarget(item);
-				if (found) return found;
-			}
-			return undefined;
-		}
-		if (typeof val === "object" && val !== null) {
-			const obj = val as Record<string, unknown>;
-			// Prefer source/types conditions first
-			for (const key of ["types", "bun", "source", "import", "default"]) {
-				if (key in obj) {
-					const found = pickTarget(obj[key]);
-					if (found) return found;
-				}
-			}
-			for (const child of Object.values(obj)) {
-				const found = pickTarget(child);
-				if (found) return found;
-			}
-		}
-		return undefined;
+		const existing = pickBestTarget(val, dir, { requireExistingTs: true });
+		if (existing) return existing.rel;
+		return pickBestTarget(val, dir, { requireExistingTs: false })?.rel;
 	};
 
 	const exp = pkg.exports;
@@ -268,8 +331,10 @@ function hasGlobChars(value: string): boolean {
 }
 
 /**
- * Extract all TypeScript entrypoint paths declared in a `package.json`
- * (`exports` conditional maps, falling back to `module`/`main`/`types`).
+ * Extract one deduplicated TypeScript entrypoint path per `package.json` `exports`
+ * subpath (preferring existing source `.ts`/`.tsx` conditions like `source`, `bun`,
+ * `convex`, `development` over `dist/*.d.ts`, falling back to `types` `.d.ts` only
+ * when no source `.ts` target exists for that subpath).
  */
 export function extractPackageEntrypoints(packageJsonPath: string): string[] {
 	const dir = path.dirname(packageJsonPath);
@@ -280,42 +345,55 @@ export function extractPackageEntrypoints(packageJsonPath: string): string[] {
 		return [];
 	}
 
-	const rawTargets: string[] = [];
-	const collectTargets = (val: unknown): void => {
-		if (typeof val === "string") {
-			rawTargets.push(val);
-			return;
-		}
-		if (Array.isArray(val)) {
-			for (const item of val) collectTargets(item);
-			return;
-		}
-		if (typeof val === "object" && val !== null) {
-			for (const child of Object.values(val)) collectTargets(child);
+	const files: string[] = [];
+	const seen = new Set<string>();
+	const addCandidate = (candidate: ExportTargetCandidate | undefined): void => {
+		if (!candidate) return;
+		const key = process.platform === "win32" ? candidate.abs.toLowerCase() : candidate.abs;
+		if (!seen.has(key)) {
+			seen.add(key);
+			files.push(candidate.abs);
 		}
 	};
 
-	if (pkg.exports !== undefined) {
-		collectTargets(pkg.exports);
-	}
-	if (rawTargets.length === 0) {
-		for (const field of ["module", "main", "types", "typings"]) {
-			if (typeof pkg[field] === "string") rawTargets.push(pkg[field] as string);
+	const exp = pkg.exports;
+	if (typeof exp === "string") {
+		addCandidate(pickBestTarget(exp, dir, { requireExistingTs: true }));
+	} else if (Array.isArray(exp)) {
+		addCandidate(pickBestTarget(exp, dir, { requireExistingTs: true }));
+	} else if (typeof exp === "object" && exp !== null) {
+		const obj = exp as Record<string, unknown>;
+		const keys = Object.keys(obj);
+		const hasSubpaths = keys.some((k) => k === "." || k.startsWith("./"));
+		if (hasSubpaths) {
+			for (const [subpath, val] of Object.entries(obj)) {
+				if (subpath.includes("*") || subpath.endsWith(".json")) continue;
+				addCandidate(pickBestTarget(val, dir, { requireExistingTs: true }));
+			}
+		} else {
+			addCandidate(pickBestTarget(obj, dir, { requireExistingTs: true }));
 		}
 	}
 
-	const files: string[] = [];
-	const seen = new Set<string>();
-	for (const rel of rawTargets) {
-		if (!rel || rel.includes("*") || rel.endsWith(".json")) continue;
-		if (!TS_EXT_RE.test(rel)) continue;
-		const abs = path.resolve(dir, rel);
-		const key = process.platform === "win32" ? abs.toLowerCase() : abs;
-		if (!seen.has(key) && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-			seen.add(key);
-			files.push(abs);
+	if (files.length === 0) {
+		const fallbackCandidates: ExportTargetCandidate[] = [];
+		for (const field of ["source", "module", "main", "types", "typings"]) {
+			const val = pkg[field];
+			if (typeof val === "string") {
+				collectConditionCandidates(val, dir, field, fallbackCandidates);
+			}
 		}
+		const valid = fallbackCandidates.filter(
+			(c) => TS_EXT_RE.test(c.rel) && fs.existsSync(c.abs) && fs.statSync(c.abs).isFile(),
+		);
+		valid.sort((a, b) => {
+			const [aTier, aCond, aOrd] = rankExportCandidate(a);
+			const [bTier, bCond, bOrd] = rankExportCandidate(b);
+			return aTier - bTier || aCond - bCond || aOrd - bOrd;
+		});
+		addCandidate(valid[0]);
 	}
+
 	return files;
 }
 

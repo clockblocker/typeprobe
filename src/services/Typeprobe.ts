@@ -281,6 +281,19 @@ function normPathKey(p: string): string {
 	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+function canonicalPathKey(p: string): string {
+	let resolved = path.resolve(p);
+	try {
+		resolved =
+			typeof fs.realpathSync.native === "function"
+				? fs.realpathSync.native(resolved)
+				: fs.realpathSync(resolved);
+	} catch {
+		// Keep resolved path for virtual or inaccessible files
+	}
+	return normPathKey(resolved);
+}
+
 function findNearestTsconfig(startDir: string): string | undefined {
 	let current = path.resolve(startDir);
 	for (;;) {
@@ -1587,7 +1600,12 @@ export function makeTypeprobeService(): {
 		},
 	): Promise<AuditFile[]> => {
 		const auditedFiles: AuditFile[] = [];
-		const auditedFileSet = options.auditedFileSet ?? new Set(files.map(normPathKey));
+		const rawAuditedFileSet = options.auditedFileSet ?? new Set(files.map(normPathKey));
+		const auditedFileSet = new Set<string>();
+		for (const entry of rawAuditedFileSet) {
+			auditedFileSet.add(entry);
+			auditedFileSet.add(canonicalPathKey(entry));
+		}
 		const seenTargetKeys = options.seenTargetKeys ?? new Set<string>();
 		const followReExports = options.followReExports ?? false;
 		const deadline = options.deadline;
@@ -1620,11 +1638,16 @@ export function makeTypeprobeService(): {
 					const getCachedSf = async (
 						project: Project,
 						filePath: string,
+						fallbackPath?: string,
 					): Promise<SourceFile | undefined> => {
 						const k = normPathKey(filePath);
 						if (sfCache.has(k)) return sfCache.get(k);
-						const sf = await project.program.getSourceFile(filePath);
+						let sf = await project.program.getSourceFile(filePath);
+						if (!sf && fallbackPath && fallbackPath !== filePath) {
+							sf = await project.program.getSourceFile(fallbackPath);
+						}
 						sfCache.set(k, sf);
+						if (fallbackPath) sfCache.set(normPathKey(fallbackPath), sf);
 						return sf;
 					};
 
@@ -1634,11 +1657,12 @@ export function makeTypeprobeService(): {
 							absFile,
 						);
 						sfCache.set(normPathKey(absFile), sourceFile);
+						sfCache.set(canonicalPathKey(absFile), sourceFile);
 
 						const decls = collectAuditableDeclarations(sourceFile, options.includeAll);
 						const symbols: AuditSymbol[] = [];
 						const localExportedNames = new Set<string>();
-						const fileKey = normPathKey(absFile);
+						const fileKey = canonicalPathKey(absFile);
 
 						for (const decl of decls) {
 							if (decl.exported) localExportedNames.add(decl.name);
@@ -1772,26 +1796,28 @@ export function makeTypeprobeService(): {
 										// Collect unique declaration kinds (preserving merged value+type symbols while deduping overloads)
 										const seenKindsForSym = new Set<string>();
 										for (const handle of declHandles) {
-											let declFile = path.resolve(handle.path);
+											const rawDeclFile = path.resolve(handle.path);
+											let realDeclFile = rawDeclFile;
 											try {
-												declFile =
+												realDeclFile =
 													typeof fs.realpathSync.native === "function"
-														? fs.realpathSync.native(declFile)
-														: fs.realpathSync(declFile);
+														? fs.realpathSync.native(rawDeclFile)
+														: fs.realpathSync(rawDeclFile);
 											} catch {
 												// Keep resolved handle path if virtual or inaccessible
 											}
-											const declFileKey = normPathKey(declFile);
-											if (isNodeModulesPath(declFile)) continue;
+											const declFileKey = normPathKey(realDeclFile);
+											if (isNodeModulesPath(realDeclFile)) continue;
 											if (declFileKey === fileKey) continue;
 											// Skip symbols whose defining file is already being audited in this run
 											if (auditedFileSet.has(declFileKey)) continue;
 
 											const [declNode, declSf] = await Promise.all([
 												handle.resolve(),
-												getCachedSf(project, declFile),
+												getCachedSf(project, rawDeclFile, realDeclFile),
 											]);
 											if (!declNode || !declSf) continue;
+											const declFile = rawDeclFile;
 
 											const kind = getSymbolKind(declNode);
 											if (

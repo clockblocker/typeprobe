@@ -494,15 +494,30 @@ export async function measureTs6PositionCostsDirect(
 	}
 
 	const compilerLabel = `typescript ${ts.version}`;
+	const safeRealNorm = (p: string): string => {
+		let resolved = path.resolve(p);
+		try {
+			resolved =
+				typeof fs.realpathSync.native === "function"
+					? fs.realpathSync.native(resolved)
+					: fs.realpathSync(resolved);
+		} catch {
+			// Keep resolved path for virtual files
+		}
+		return resolved.replace(/\\/g, "/").toLowerCase();
+	};
 	const resolvePosSourceFile = (posFile?: string): TS6.SourceFile | undefined => {
 		if (!posFile) return sourceFile;
 		const abs = path.resolve(cwd, posFile);
 		const direct = cached.program.getSourceFile(abs);
 		if (direct) return direct;
 		const norm = abs.replace(/\\/g, "/").toLowerCase();
-		return cached.program
+		const byNorm = cached.program
 			.getSourceFiles()
 			.find((sf) => path.resolve(sf.fileName).replace(/\\/g, "/").toLowerCase() === norm);
+		if (byNorm) return byNorm;
+		const realNorm = safeRealNorm(abs);
+		return cached.program.getSourceFiles().find((sf) => safeRealNorm(sf.fileName) === realNorm);
 	};
 
 	const resolvedSourceFiles: Array<TS6.SourceFile | undefined> = positions.map((p) =>

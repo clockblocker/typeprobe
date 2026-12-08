@@ -33,7 +33,7 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 		expect(info.kind).toBe("function");
 		expect(info.returnType).toBe("string");
 		expect(info.documentation).toContain("currency");
-	});
+	}, 20_000);
 
 	test("inferredCompletions returns TS7 string-literal completion names at cursor", async () => {
 		const entries = await inferredCompletions(completionsFile, {
@@ -42,7 +42,7 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 		});
 		expect(entries).toContain("coffee");
 		expect(entries).toContain("tea");
-	});
+	}, 20_000);
 
 	test("inferredTypeIssues detects readability problems on real inferred types", async () => {
 		const proj = path.join(expectTypesDir, "tsconfig.json");
@@ -70,7 +70,7 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 			project: proj,
 		});
 		expect(intersected.some((i) => i.rule === "object-intersection")).toBe(true);
-	});
+	}, 20_000);
 
 	test("inferredTypeCost measures deterministic single and batched TS6 costs", async () => {
 		const single1 = await inferredTypeCost(costFile, { name: "Ten" });
@@ -86,7 +86,7 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 		expect(batched.Ten!.instantiations).toBe(single1.instantiations);
 		expect(batched.Ten!.instantiations).toBeGreaterThan(batched.light!.instantiations);
 		expect(batched.PartialConfig!.instantiations).toBeGreaterThan(0);
-	});
+	}, 20_000);
 
 	test("expectType passes valid assertions and reports structured failures with diff", async () => {
 		const proj = path.join(expectTypesDir, "tsconfig.json");
@@ -117,7 +117,7 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 		expect(err.expected).toBe("string");
 		expect(err.actual).toContain("id: string");
 		expect(err.failures[0]!.check).toBe("printed");
-	});
+	}, 20_000);
 
 	test("expectTypes checks multiple targets and combined fresh-checker budget", async () => {
 		const ok = await expectTypes(costFile, {

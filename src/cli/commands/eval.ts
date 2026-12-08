@@ -55,7 +55,7 @@ export const evalCommand = Command.make(
 		file: Flag.String("file").pipe(
 			Flag.optional,
 			Flag.withDescription(
-				"Read snippet from a file and evaluate it inside the target project's tsconfig.json & node_modules.",
+				"Virtual file path (relative to cwd or absolute) where the in-memory eval snippet is placed so relative imports resolve without touching disk; if no inline code or stdin is piped, reads the file from disk.",
 			),
 		),
 		fullProject: Flag.Boolean("full-project").pipe(
@@ -140,24 +140,9 @@ export const evalCommand = Command.make(
 
 			const inlineCode = Option.getOrUndefined(config.code);
 			const filePath = Option.getOrUndefined(config.file);
-			const useStdin =
-				config.stdin ||
-				inlineCode === "-" ||
-				(inlineCode === undefined && filePath === undefined && !process.stdin.isTTY);
-
-			let snippet: string;
-			if (filePath !== undefined) {
-				const abs = path.resolve(process.cwd(), filePath);
-				if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-					return yield* new FileNotFoundError({
-						file: abs,
-						message: `Snippet file not found: ${abs}`,
-						hint: "Verify --file points to an existing file, or pipe code via stdin.",
-					});
-				}
-				snippet = fs.readFileSync(abs, "utf8");
-			} else if (useStdin) {
-				snippet = yield* Effect.tryPromise({
+			const explicitStdin = config.stdin || inlineCode === "-";
+			const readStdin = () =>
+				Effect.tryPromise({
 					try: () => Bun.stdin.text(),
 					catch: (err) =>
 						new TargetParseError({
@@ -166,8 +151,29 @@ export const evalCommand = Command.make(
 							hint: "Pipe TypeScript code via stdin, e.g. `@'import * as S from \"effect/Schema\"; export const x = S.String;'@ | typeprobe eval`.",
 						}),
 				});
-			} else if (inlineCode !== undefined) {
+
+			let snippet: string;
+			if (inlineCode !== undefined && inlineCode !== "-") {
 				snippet = inlineCode;
+			} else if (explicitStdin) {
+				snippet = yield* readStdin();
+			} else if (filePath !== undefined) {
+				const piped = !process.stdin.isTTY ? yield* readStdin() : "";
+				if (piped.length > 0) {
+					snippet = piped;
+				} else {
+					const abs = path.resolve(process.cwd(), filePath);
+					if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+						return yield* new FileNotFoundError({
+							file: abs,
+							message: `Snippet file not found: ${abs}`,
+							hint: "Pipe stdin or pass inline code to evaluate at this virtual path without touching disk, or point --file at an existing file.",
+						});
+					}
+					snippet = fs.readFileSync(abs, "utf8");
+				}
+			} else if (!process.stdin.isTTY) {
+				snippet = yield* readStdin();
 			} else {
 				return yield* new TargetParseError({
 					input: "",
@@ -191,6 +197,7 @@ export const evalCommand = Command.make(
 				});
 				const output = yield* tp.evalCompletions(snippet, {
 					project: shared.project,
+					file: filePath,
 					line: cursor?.line,
 					column: cursor?.column,
 					contains: expectedContains,
@@ -217,6 +224,7 @@ export const evalCommand = Command.make(
 
 			const output = yield* tp.evalCode(snippet, {
 				project: shared.project,
+				file: filePath,
 				full: true,
 				readable: config.readable,
 				noAny: config.noAny,

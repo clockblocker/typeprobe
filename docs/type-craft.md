@@ -161,6 +161,67 @@ EOF
 
 ---
 
+## Verification Patterns (`typeprobe eval`)
+
+### 3-Layer Consumer Hover Probe
+
+Auditing a module's declaration signatures catches most leaks, but some readability issues (like generic helpers returning `T & ...` or `Omit<S, ...>`) only materialize when a consumer actually instantiates types and invokes generic functions. Verify a library refactor in **one** `typeprobe eval --readable --cost` call spanning all 3 layers:
+
+```bash
+typeprobe eval --file packages/my-lib/tests/types/consumer-probe.ts -p packages/my-lib/tsconfig.json --readable --no-any --cost <<'EOF'
+import { createView, formatEntry } from "../../src/index.js";
+import type { Entry, Reading } from "../../src/types.js";
+
+// Layer 1: Exported values & function signatures as consumers import them
+export const v_createView = createView;
+export const v_formatEntry = formatEntry;
+
+// Layer 2: Concrete type instantiations (what hovers show on typed variables)
+export declare const d_entry: Entry<"de", "NOUN">;
+export declare const d_reading: Reading<"de", "NOUN">;
+
+// Layer 3: Concrete generic function call sites (catches T & ... and Omit<S, ...> leaks)
+export const c_view = createView(d_entry);
+export const c_formatted = formatEntry(d_reading);
+EOF
+```
+
+Placing the probe via `--file` resolves relative imports identically to a real test file without writing anything to disk.
+
+### Miniature Compatibility Matrix
+
+Before rewriting a code generator or complex generic type algebra (hundreds of routes/unions), test candidate representations against a **tiny 3–4 route miniature** plus real downstream generic callers in a single `typeprobe eval --cost --readable` snippet (~1s per candidate, zero temp files):
+
+```bash
+typeprobe eval --cost --readable -p tsconfig.json <<'EOF'
+// Tiny 3-route miniature standing in for a 137-route generated map
+interface DeNounLemma { readonly lang: "de"; readonly kind: "NOUN"; readonly gender: "m" | "f" | "n" }
+interface DeVerbLemma { readonly lang: "de"; readonly kind: "VERB"; readonly separable: boolean }
+interface EnNounLemma { readonly lang: "en"; readonly kind: "NOUN"; readonly countable: boolean }
+
+type LemmaMap = { de: { NOUN: DeNounLemma; VERB: DeVerbLemma }; en: { NOUN: EnNounLemma } };
+type Lang = keyof LemmaMap;
+type Lemma<L extends Lang = Lang> = { [K in L]: LemmaMap[K][keyof LemmaMap[K]] }[L];
+type Reading<L extends Lang = Lang> = { readonly lemma: Lemma<L>; readonly sense: string };
+
+// 1. Sub-union generic assignability (catches sentinel-constraint breaks & TS2590)
+export declare function widenReading<L extends "de">(r: Reading<L>): Reading;
+export declare function toLemma<L extends Lang>(r: Reading<L>): Lemma<L>;
+
+// 2. Contravariant callback compatibility
+export declare function acceptHandler(cb: (item: Lemma) => void): void;
+export const okHandler = acceptHandler((item: Lemma) => item.lang);
+
+// 3. Negative type test (@ts-expect-error fails if widening accidentally accepts invalid keys)
+// @ts-expect-error — "fr" is not a valid Lang
+export type InvalidLang = Lemma<"fr">;
+EOF
+```
+
+Compare two candidate encodings side-by-side in seconds before touching any codegen template. If a candidate fails sub-union assignability, hits `TS2590`, or times out on a 4-route miniature, pivot immediately instead of regenerating the full codebase.
+
+---
+
 ## Monorepo Integration
 
 ### Bun Workspaces & Conditional `package.json` `exports`

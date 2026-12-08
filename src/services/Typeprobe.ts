@@ -67,6 +67,7 @@ import {
 	tokenAtPosition,
 } from "../core/ts7-ast.ts";
 import { resolveTs7Executable, runTs7ExtendedDiagnostics } from "../core/ts7-exe.ts";
+import { type HoverVerbosityLevel, queryTs7LspHover } from "../core/ts7-lsp.ts";
 import {
 	computeTypeMetrics,
 	type ReadabilityRules,
@@ -110,6 +111,7 @@ const execFileAsync = promisify(execFile);
 export interface HoverCommandOptions {
 	readonly project?: string;
 	readonly full?: boolean;
+	readonly verbosity?: HoverVerbosityLevel;
 	readonly includeDocs?: boolean;
 	readonly sortUnions?: boolean;
 	readonly readable?: boolean | ReadabilityRules;
@@ -145,6 +147,8 @@ export interface AuditOptions {
 export interface EvalOptions {
 	readonly project?: string;
 	readonly cwd?: string;
+	/** Optional virtual file path (relative to cwd or absolute) where the in-memory snippet is placed so relative imports resolve naturally without touching disk. */
+	readonly file?: string;
 	readonly full?: boolean;
 	readonly readable?: boolean;
 	readonly noAny?: boolean;
@@ -199,6 +203,8 @@ export interface TargetCompletionsOptions {
 export interface EvalCompletionsOptions {
 	readonly project?: string;
 	readonly cwd?: string;
+	/** Optional virtual file path (relative to cwd or absolute) where the in-memory snippet is placed so relative imports resolve naturally without touching disk. */
+	readonly file?: string;
 	readonly line?: number;
 	readonly column?: number;
 	readonly contains?: readonly string[];
@@ -618,7 +624,7 @@ function createOperationDeadline(
  */
 function createEvalVirtualFs(
 	ref: ResolvedProjectRef,
-	evalFileName: string,
+	evalFileOrName: string,
 	code: string,
 	isolated: boolean,
 	configFileName = "__typeprobe_eval_tsconfig__.json",
@@ -627,9 +633,34 @@ function createEvalVirtualFs(
 	readonly effectiveProjectFile?: string;
 	readonly virtualFs: FileSystem;
 } {
-	const evalFile = path.join(ref.root, evalFileName);
+	const evalFile = path.isAbsolute(evalFileOrName)
+		? path.resolve(evalFileOrName)
+		: path.join(ref.root, evalFileOrName);
 	const evalKey = normPathKey(evalFile);
+	const evalDir = path.dirname(evalFile);
+	const evalDirKey = normPathKey(evalDir);
+	const evalBaseName = path.basename(evalFile);
 	const rootKey = normPathKey(ref.root);
+
+	const relFromRoot = path.relative(ref.root, evalFile).replace(/\\/g, "/");
+	const evalConfigSpec = path.isAbsolute(relFromRoot)
+		? evalFile.replace(/\\/g, "/")
+		: relFromRoot;
+
+	// Track virtual directories (when evalFile is placed inside a directory that does not yet exist on disk)
+	const virtualDirs = new Set<string>();
+	const virtualChildDirs = new Map<string, Set<string>>();
+	let curDir = evalDir;
+	while (!fs.existsSync(curDir)) {
+		virtualDirs.add(normPathKey(curDir));
+		const parentDir = path.dirname(curDir);
+		if (parentDir === curDir) break;
+		const parentKey = normPathKey(parentDir);
+		const children = virtualChildDirs.get(parentKey) ?? new Set<string>();
+		children.add(path.basename(curDir));
+		virtualChildDirs.set(parentKey, children);
+		curDir = parentDir;
+	}
 
 	let effectiveProjectFile = ref.projectFile;
 	let overlayConfigKey: string | undefined;
@@ -652,7 +683,7 @@ function createEvalVirtualFs(
 						incremental: false,
 						skipLibCheck: true,
 					},
-					files: [evalFileName],
+					files: [evalConfigSpec],
 					include: [],
 					exclude: [],
 					references: [],
@@ -672,7 +703,7 @@ function createEvalVirtualFs(
 						skipLibCheck: true,
 						allowImportingTsExtensions: true,
 					},
-					files: [evalFileName],
+					files: [evalConfigSpec],
 				},
 				null,
 				2,
@@ -682,7 +713,7 @@ function createEvalVirtualFs(
 		overlayConfigKey = normPathKey(ref.projectFile);
 		overlayConfigContent = patchTsconfigInclude(
 			fs.readFileSync(ref.projectFile, "utf8"),
-			evalFileName,
+			evalConfigSpec,
 		);
 	}
 
@@ -693,6 +724,11 @@ function createEvalVirtualFs(
 			if (virtualConfigFileName && overlayConfigKey && k === overlayConfigKey) return true;
 			return undefined;
 		},
+		directoryExists: (dirName) => {
+			const k = normPathKey(dirName);
+			if (virtualDirs.has(k)) return true;
+			return undefined;
+		},
 		readFile: (fileName) => {
 			const k = normPathKey(fileName);
 			if (k === evalKey) return code;
@@ -701,20 +737,46 @@ function createEvalVirtualFs(
 			}
 			return undefined;
 		},
+		realpath: (fileName) => {
+			const k = normPathKey(fileName);
+			if (
+				k === evalKey ||
+				(overlayConfigKey && k === overlayConfigKey) ||
+				virtualDirs.has(k)
+			) {
+				return path.resolve(fileName);
+			}
+			return undefined;
+		},
 		getAccessibleEntries: (dirName) => {
-			if (normPathKey(dirName) !== rootKey) return undefined;
-			try {
-				const entries = fs.readdirSync(ref.root, { withFileTypes: true });
-				const files = entries.filter((e) => e.isFile()).map((e) => e.name);
-				const directories = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-				if (!files.includes(evalFileName)) files.push(evalFileName);
-				if (virtualConfigFileName && !files.includes(virtualConfigFileName)) {
-					files.push(virtualConfigFileName);
-				}
-				return { files, directories };
-			} catch {
+			const k = normPathKey(dirName);
+			const extraChildren = virtualChildDirs.get(k);
+			const isRoot = k === rootKey;
+			const isEvalDir = k === evalDirKey;
+			if (!isRoot && !isEvalDir && !extraChildren && !virtualDirs.has(k)) {
 				return undefined;
 			}
+			let files: string[] = [];
+			let directories: string[] = [];
+			try {
+				const entries = fs.readdirSync(dirName, { withFileTypes: true });
+				files = entries.filter((e) => e.isFile()).map((e) => e.name);
+				directories = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+			} catch {
+				// Purely virtual directory
+			}
+			if (isEvalDir && !files.includes(evalBaseName)) {
+				files.push(evalBaseName);
+			}
+			if (isRoot && virtualConfigFileName && !files.includes(virtualConfigFileName)) {
+				files.push(virtualConfigFileName);
+			}
+			if (extraChildren) {
+				for (const childDir of extraChildren) {
+					if (!directories.includes(childDir)) directories.push(childDir);
+				}
+			}
+			return { files, directories };
 		},
 	};
 
@@ -727,11 +789,12 @@ async function formatSignature(
 	project: Project,
 	signature: Awaited<ReturnType<Checker["getSignaturesOfType"]>>[number],
 	flags: number,
+	enclosingDeclaration?: Node,
 ): Promise<string> {
 	const decl = await project.checker.signatureToSignatureDeclaration(
 		signature,
 		SyntaxKind.CallSignature,
-		undefined,
+		enclosingDeclaration,
 		flags,
 	);
 	if (!decl) return "";
@@ -739,11 +802,17 @@ async function formatSignature(
 	return singleLine(printed).replace(/;$/, "");
 }
 
-async function formatTypeParams(project: Project, node: Node, flags: number): Promise<string> {
+async function formatTypeParams(
+	project: Project,
+	node: Node,
+	flags: number,
+	enclosingDeclaration?: Node,
+): Promise<string> {
 	const params = (
 		node as Node & { readonly typeParameters?: readonly TypeParameterDeclaration[] }
 	).typeParameters;
 	if (!params?.length) return "";
+	const scope = enclosingDeclaration ?? node;
 	const parts = await Promise.all(
 		params.map(async (param) => {
 			const name = param.name.text;
@@ -751,13 +820,13 @@ async function formatTypeParams(project: Project, node: Node, flags: number): Pr
 			if (param.constraint) {
 				const t = await project.checker.getTypeFromTypeNode(param.constraint);
 				if (t && !t.isErrorType()) {
-					out += ` extends ${singleLine(await project.checker.typeToString(t, undefined, flags))}`;
+					out += ` extends ${singleLine(await project.checker.typeToString(t, scope, flags))}`;
 				}
 			}
 			if (param.defaultType) {
 				const t = await project.checker.getTypeFromTypeNode(param.defaultType);
 				if (t && !t.isErrorType()) {
-					out += ` = ${singleLine(await project.checker.typeToString(t, undefined, flags))}`;
+					out += ` = ${singleLine(await project.checker.typeToString(t, scope, flags))}`;
 				}
 			}
 			return out;
@@ -770,6 +839,7 @@ async function formatInterfaceBody(
 	project: Project,
 	declType: Type,
 	flags: number,
+	enclosingDeclaration?: Node,
 	maxProps = 40,
 ): Promise<string> {
 	const { checker } = project;
@@ -780,12 +850,14 @@ async function formatInterfaceBody(
 	const members: string[] = [];
 	for (const idx of indexInfos) {
 		const ro = idx.isReadonly ? "readonly " : "";
-		const k = singleLine(await checker.typeToString(idx.keyType, undefined, flags));
-		const v = singleLine(await checker.typeToString(idx.valueType, undefined, flags));
+		const k = singleLine(await checker.typeToString(idx.keyType, enclosingDeclaration, flags));
+		const v = singleLine(
+			await checker.typeToString(idx.valueType, enclosingDeclaration, flags),
+		);
 		members.push(`${ro}[key: ${k}]: ${v}`);
 	}
 	for (const sig of callSigs) {
-		members.push(await formatSignature(project, sig, flags));
+		members.push(await formatSignature(project, sig, flags, enclosingDeclaration));
 	}
 
 	const limit =
@@ -805,7 +877,7 @@ async function formatInterfaceBody(
 			}
 		}
 		const typeStr = propType
-			? singleLine(await checker.typeToString(propType, undefined, flags))
+			? singleLine(await checker.typeToString(propType, enclosingDeclaration, flags))
 			: "unknown";
 		const propName = prop.name.replace(/^__@([^@]+)@\d+$/, "[$1]");
 		members.push(`${readonlyPrefix}${propName}${optional}: ${typeStr}`);
@@ -822,10 +894,13 @@ async function formatClassSummary(
 	typeParamsStr: string,
 	declType: Type,
 	flags: number,
+	enclosingDeclaration?: Node,
 ): Promise<string> {
 	const bases = declType.isClassOrInterface() ? await project.checker.getBaseTypes(declType) : [];
 	const baseStrs = await Promise.all(
-		bases.map(async (b) => singleLine(await project.checker.typeToString(b, undefined, flags))),
+		bases.map(async (b) =>
+			singleLine(await project.checker.typeToString(b, enclosingDeclaration, flags)),
+		),
 	);
 	const extendsClause = baseStrs.length > 0 ? ` extends ${baseStrs.join(", ")}` : "";
 	return `class ${name}${typeParamsStr}${extendsClause}`;
@@ -881,11 +956,14 @@ async function resolveNodeHover(
 	},
 ): Promise<HoverResult> {
 	const { checker } = project;
-	const flags = options.full ? NodeBuilderFlags.NoTruncation : NodeBuilderFlags.None;
-	const typeText = async (t: Type, extra = 0) =>
-		singleLine(await checker.typeToString(t, undefined, flags | extra));
+	const flags =
+		(options.full ? NodeBuilderFlags.NoTruncation : NodeBuilderFlags.None) |
+		NodeBuilderFlags.UseAliasDefinedOutsideCurrentScope;
 
 	const node = findNodeAtPosition(sourceFile, position);
+	const enclosingDeclaration = node ?? sourceFile;
+	const typeText = async (t: Type, extra = 0) =>
+		singleLine(await checker.typeToString(t, enclosingDeclaration, flags | extra));
 	const type = await hoveredTypeAt(project, sourceFile, file, position);
 	const symbol = await checker.getSymbolAtPosition(file, position);
 
@@ -929,7 +1007,7 @@ async function resolveNodeHover(
 
 	if (node && isTypeAliasDeclaration(node)) {
 		const declType = symbol ? await checker.getDeclaredTypeOfSymbol(symbol) : type;
-		const params = await formatTypeParams(project, node, flags);
+		const params = await formatTypeParams(project, node, flags, enclosingDeclaration);
 		const expanded = declType
 			? await typeText(declType, NodeBuilderFlags.InTypeAlias)
 			: "unknown";
@@ -937,18 +1015,25 @@ async function resolveNodeHover(
 		if (declType) unionCount = await countUnionMembers(declType);
 	} else if (node && isInterfaceDeclaration(node)) {
 		const declType = symbol ? await checker.getDeclaredTypeOfSymbol(symbol) : type;
-		const params = await formatTypeParams(project, node, flags);
+		const params = await formatTypeParams(project, node, flags, enclosingDeclaration);
 		if (options.expandInterfaces && declType && !declType.isErrorType()) {
-			const body = await formatInterfaceBody(project, declType, flags);
+			const body = await formatInterfaceBody(project, declType, flags, enclosingDeclaration);
 			signature = `interface ${node.name.text}${params} ${body}`;
 		} else {
 			signature = `interface ${node.name.text}${params}`;
 		}
 	} else if (node && isClassDeclaration(node) && node.name) {
 		const declType = symbol ? await checker.getDeclaredTypeOfSymbol(symbol) : type;
-		const params = await formatTypeParams(project, node, flags);
+		const params = await formatTypeParams(project, node, flags, enclosingDeclaration);
 		if (declType && !declType.isErrorType()) {
-			signature = await formatClassSummary(project, node.name.text, params, declType, flags);
+			signature = await formatClassSummary(
+				project,
+				node.name.text,
+				params,
+				declType,
+				flags,
+				enclosingDeclaration,
+			);
 		} else {
 			signature = `class ${node.name.text}${params}`;
 		}
@@ -964,7 +1049,7 @@ async function resolveNodeHover(
 				const sigs = await checker.getSignaturesOfType(calleeType, SignatureKind.Call);
 				if (sigs.length > 1) {
 					overloads = await Promise.all(
-						sigs.map((s) => formatSignature(project, s, flags)),
+						sigs.map((s) => formatSignature(project, s, flags, enclosingDeclaration)),
 					);
 				}
 			}
@@ -974,6 +1059,7 @@ async function resolveNodeHover(
 				project,
 				resolvedSig,
 				flags | NodeBuilderFlags.WriteTypeArgumentsOfSignature,
+				enclosingDeclaration,
 			);
 			const ret = await checker.getReturnTypeOfSignature(resolvedSig);
 			if (ret) returnType = await typeText(ret);
@@ -988,14 +1074,16 @@ async function resolveNodeHover(
 	) {
 		const sig = await checker.getSignatureFromDeclaration(node);
 		if (sig) {
-			signature = await formatSignature(project, sig, flags);
+			signature = await formatSignature(project, sig, flags, enclosingDeclaration);
 			const ret = await checker.getReturnTypeOfSignature(sig);
 			if (ret) returnType = await typeText(ret);
 		}
 		if (type) {
 			const sigs = await checker.getSignaturesOfType(type, SignatureKind.Call);
 			if (sigs.length > 1) {
-				overloads = await Promise.all(sigs.map((s) => formatSignature(project, s, flags)));
+				overloads = await Promise.all(
+					sigs.map((s) => formatSignature(project, s, flags, enclosingDeclaration)),
+				);
 			}
 		}
 		if (!signature && type) signature = await typeText(type);
@@ -1006,7 +1094,9 @@ async function resolveNodeHover(
 			const ret = await checker.getReturnTypeOfSignature(sigs[0]!);
 			if (ret) returnType = await typeText(ret);
 		} else if (sigs.length > 1) {
-			overloads = await Promise.all(sigs.map((s) => formatSignature(project, s, flags)));
+			overloads = await Promise.all(
+				sigs.map((s) => formatSignature(project, s, flags, enclosingDeclaration)),
+			);
 		}
 		unionCount = await countUnionMembers(type);
 	} else if (symbol) {
@@ -1353,6 +1443,43 @@ export function makeTypeprobeService(): {
 				deadline,
 				true,
 			);
+
+			if (options.verbosity !== undefined) {
+				deadline?.throwIfExpired();
+				const lspResults = await queryTs7LspHover(
+					session.compiler,
+					session.root,
+					indices.map((i) => ({
+						file: results[i]!.file,
+						line: results[i]!.line,
+						column: results[i]!.column,
+					})),
+					{
+						verbosityLevel: options.verbosity,
+						timeoutMs: deadline?.remainingMs(),
+					},
+				);
+				for (let k = 0; k < indices.length; k++) {
+					const idx = indices[k]!;
+					const base = results[idx]!;
+					const lsp = lspResults[k];
+					if (!lsp?.signature) continue;
+					const sig = options.sortUnions
+						? sortUnionMembers(lsp.signature)
+						: lsp.signature;
+					const issues = typeReadabilityIssues(sig, readabilityRules);
+					const metrics = computeTypeMetrics(sig);
+					results[idx] = {
+						...base,
+						signature: sig,
+						...(options.includeDocs && lsp.documentation
+							? { documentation: lsp.documentation }
+							: {}),
+						issues,
+						metrics,
+					};
+				}
+			}
 		}
 
 		// Optional lazy TS6 deterministic instantiation cost (grouped by file, sharing one Worker)
@@ -2683,14 +2810,15 @@ export function makeTypeprobeService(): {
 	const evalImpl = async (code: string, options: EvalOptions = {}): Promise<EvalOutput> => {
 		const deadline = createOperationDeadline("eval", options.timeoutMs);
 		const cwd = path.resolve(options.cwd ?? process.cwd());
-		const ref = resolveProjectRef(cwd, options.project);
+		const requestedFile = options.file ? path.resolve(cwd, options.file) : undefined;
+		const ref = resolveProjectRef(requestedFile ?? cwd, options.project);
 		const compiler = resolveTs7Executable(ref.root);
 
 		const isolated = options.isolated ?? true;
-		const evalFileName = "__typeprobe_eval__.ts";
+		const evalTarget = requestedFile ?? "__typeprobe_eval__.ts";
 		const { evalFile, effectiveProjectFile, virtualFs } = createEvalVirtualFs(
 			ref,
-			evalFileName,
+			evalTarget,
 			code,
 			isolated,
 		);
@@ -3021,13 +3149,14 @@ export function makeTypeprobeService(): {
 		}
 
 		const cwd = path.resolve(options.cwd ?? process.cwd());
-		const ref = resolveProjectRef(cwd, options.project);
+		const requestedFile = options.file ? path.resolve(cwd, options.file) : undefined;
+		const ref = resolveProjectRef(requestedFile ?? cwd, options.project);
 		const compiler = resolveTs7Executable(ref.root);
 
-		const evalFileName = "__typeprobe_eval__.ts";
+		const evalTarget = requestedFile ?? "__typeprobe_eval__.ts";
 		const { evalFile, effectiveProjectFile, virtualFs } = createEvalVirtualFs(
 			ref,
-			evalFileName,
+			evalTarget,
 			cleanCode,
 			options.isolated ?? true,
 		);

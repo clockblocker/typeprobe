@@ -11,6 +11,7 @@ export { DTS_EXT_RE, extractPackageEntrypoints, resolveAuditInputs } from "./cor
 export { type ParsedTarget, parseTargetArg } from "./core/target.ts";
 export { resolveTextColumn, type TextTarget } from "./core/text-target.ts";
 export { resolveTs7Executable, runTs7ExtendedDiagnostics } from "./core/ts7-exe.ts";
+export { type HoverVerbosityLevel, queryTs7LspHover } from "./core/ts7-lsp.ts";
 export {
 	computeTypeMetrics,
 	DEFAULT_UTILITY_TYPES,

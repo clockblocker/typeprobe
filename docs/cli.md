@@ -104,6 +104,10 @@ Inspects one or more targets in a single warm TS7 session, always reporting stru
 typeprobe hover src/api.ts:createClient src/api.ts:42:result --cost --docs
 typeprobe hover src/types.ts:PublicUser --full --readable
 
+# Exact VS Code / TS7 LSP expandable hover tooltip (0 = default IDE hover, 1/2 = clicking '+')
+typeprobe hover src/identity.ts:sameReading --verbosity 0
+typeprobe hover src/identity.ts:sameReading --verbosity 1
+
 # Inspect or assert cursor completions directly from the CLI
 typeprobe hover src/fixture.ts:12:33 --completions --contains OPEN,CLOSED
 typeprobe hover src/fixture.ts:12:coffee --completions --cursor start --contains coffee,tea -f json
@@ -129,6 +133,7 @@ Windows drive paths (`C:\repo\src\api.ts:42:result`) parse cleanly without colli
 | `--contains <names>` | `[]` | Implies `--completions`: assert completion names are present (comma-separated or repeatable); exits `1` if any are missing. |
 | `--limit <N>` | `50` | With `--completions`: max completions printed in compact output (`0` = all; JSON always emits all). |
 | `--full` | `false` | Lift compact output truncation (sets `--max-chars 0` unless `--max-chars` is specified) and expand all overloads. TS7 always runs untruncated so JSON and readability checks never miss nested issues. |
+| `--verbosity <0\|1\|2>` | — | Query exact VS Code / TS7 LSP `textDocument/hover` tooltip at verbosity level `0` (default IDE hover including `... N more ...`), `1`, or `2` (clicking `+` to expand aliases). Spawns a short-lived TS7 LSP process only when passed. |
 | `--readable` | `false` | Gate: exit `1` if any target has readability issues (`utility-type`, `object-intersection`, `truncation`; issues and `any-leak` always print). |
 | `--no-any` | `false` | Gate: exit `1` if any target leaks `any`. |
 | `--allow <fragment>` | `[]` | Repeatable exact printed fragment to allowlist in readability checks. |
@@ -235,7 +240,15 @@ import type { IssueState } from "./src/types.ts";
 const state: IssueState = "/*|*/";
 EOF
 
-# Evaluate an existing scratch file against the target project's tsconfig.json
+# Place an in-memory virtual eval file at a nested path (resolves relative imports & overlays existing files without touching disk)
+typeprobe eval --file packages/app/tests/types/probe.ts -p packages/app/tsconfig.json --cost --readable <<'EOF'
+import { sameReading } from "../../src/index.js";
+import type { Reading } from "../../src/types.js";
+export declare const r: Reading;
+export const ok = sameReading(r, r);
+EOF
+
+# Evaluate an existing scratch file on disk at its own path (when no inline code or stdin is piped)
 typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 ```
 
@@ -245,7 +258,7 @@ typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 | --- | --- | --- |
 | `[code]` | — | Inline TypeScript snippet, or `"-"` to read stdin (piped stdin is auto-detected when omitted). |
 | `--stdin` | `false` | Explicitly read the TypeScript snippet from stdin. |
-| `--file <path>` | — | Read the snippet from a file and evaluate it inside the target project's `tsconfig.json`. |
+| `--file <path>` | `<projectRoot>/__typeprobe_eval__.ts` | Virtual file path (relative to cwd or absolute) where the in-memory snippet is placed so relative imports (`../../src/...`) resolve naturally and existing paths can be overlaid without touching disk (wired through both TS7 and TS6 `--cost`). When no inline code or stdin is piped, reads the snippet from that file on disk. |
 | `--full-project` | `false` | Load all files matched by `tsconfig.include` instead of the default fast single-file isolated mode. Use when a snippet depends on unimported project-local ambient `.d.ts` files or module augmentations. |
 | `--isolated` | `true` | Fast single-file project inheriting `-p tsconfig` `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without loading `tsconfig.include` files (default on; pass `--full-project` or `--no-isolated` to disable). |
 | `--cost` | `false` | Measure per-symbol, `surface`, and `check` body instantiations via lazy TS6 checker. |

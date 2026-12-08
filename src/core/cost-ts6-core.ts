@@ -125,12 +125,30 @@ function createLibAwareHost(
 	const origFileExists = host.fileExists.bind(host);
 	const origReadFile = host.readFile.bind(host);
 	const origGetSourceFile = host.getSourceFile.bind(host);
+	const origDirectoryExists = host.directoryExists?.bind(host);
+	const origRealpath = host.realpath?.bind(host);
+
+	const normKey = (p: string): string => {
+		const resolved = path.resolve(p).replace(/\\/g, "/");
+		return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	};
+
+	const virtualDirs = new Set<string>();
+	if (virtualFiles && virtualFiles.size > 0) {
+		for (const vKey of virtualFiles.keys()) {
+			let dir = path.dirname(path.resolve(vKey));
+			while (!fs.existsSync(dir)) {
+				virtualDirs.add(normKey(dir));
+				const parent = path.dirname(dir);
+				if (parent === dir) break;
+				dir = parent;
+			}
+		}
+	}
 
 	const resolveVirtual = (fileName: string): string | undefined => {
 		if (!virtualFiles || virtualFiles.size === 0) return undefined;
-		const key = path.resolve(fileName).replace(/\\/g, "/");
-		const norm = process.platform === "win32" ? key.toLowerCase() : key;
-		return virtualFiles.get(norm);
+		return virtualFiles.get(normKey(fileName));
 	};
 
 	const resolveLibContent = (fileName: string): string | undefined => {
@@ -163,6 +181,20 @@ function createLibAwareHost(
 		if (resolveLibContent(fileName) !== undefined) return true;
 		return origFileExists(fileName);
 	};
+	if (origDirectoryExists) {
+		host.directoryExists = (dirName) => {
+			if (virtualDirs.has(normKey(dirName))) return true;
+			return origDirectoryExists(dirName);
+		};
+	}
+	if (origRealpath) {
+		host.realpath = (fileName) => {
+			if (resolveVirtual(fileName) !== undefined || virtualDirs.has(normKey(fileName))) {
+				return path.resolve(fileName);
+			}
+			return origRealpath(fileName);
+		};
+	}
 	host.readFile = (fileName) => {
 		const vText = resolveVirtual(fileName);
 		if (vText !== undefined) return vText;
@@ -194,10 +226,15 @@ function getCachedProgram(
 	virtualFiles?: ReadonlyMap<string, string>,
 	isolated?: boolean,
 ): CachedProgram {
-	const fileDir = path.dirname(entryFileAbs);
+	let searchDir = path.dirname(entryFileAbs);
+	while (!fs.existsSync(searchDir)) {
+		const parent = path.dirname(searchDir);
+		if (parent === searchDir) break;
+		searchDir = parent;
+	}
 	let tsconfigPath = project
 		? path.resolve(cwd, project)
-		: (ts.findConfigFile(fileDir, ts.sys.fileExists, "tsconfig.json") ?? undefined);
+		: (ts.findConfigFile(searchDir, ts.sys.fileExists, "tsconfig.json") ?? undefined);
 	if (tsconfigPath && fs.existsSync(tsconfigPath) && fs.statSync(tsconfigPath).isDirectory()) {
 		tsconfigPath = path.join(tsconfigPath, "tsconfig.json");
 	}
@@ -233,6 +270,10 @@ function getCachedProgram(
 			});
 		}
 		const baseConfig = (cfg.config ?? {}) as Record<string, unknown>;
+		const relEntry = path
+			.relative(path.dirname(tsconfigPath), entryFileAbs)
+			.replace(/\\/g, "/");
+		const entrySpec = path.isAbsolute(relEntry) ? entryFileAbs.replace(/\\/g, "/") : relEntry;
 		const effectiveConfig = isolated
 			? {
 					...baseConfig,
@@ -244,7 +285,7 @@ function getCachedProgram(
 						incremental: false,
 						skipLibCheck: true,
 					},
-					files: [path.basename(entryFileAbs)],
+					files: [entrySpec],
 					include: [],
 					exclude: [],
 				}

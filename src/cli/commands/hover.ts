@@ -1,5 +1,6 @@
 import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import type { HoverVerbosityLevel } from "../../core/ts7-lsp.ts";
 import { TargetParseError } from "../../errors.ts";
 import {
 	DEFAULT_MAX_CHARS,
@@ -31,6 +32,16 @@ function parseCompletionCursor(raw: string | undefined): CompletionCursor | unde
 		input: raw,
 		message: `Invalid --cursor value "${raw}".`,
 		hint: 'Pass --cursor as "end" (default), "start", or a non-negative character offset (e.g. --cursor 10).',
+	});
+}
+
+function parseVerbosityLevel(raw: number | undefined): HoverVerbosityLevel | undefined {
+	if (raw === undefined) return undefined;
+	if (raw === 0 || raw === 1 || raw === 2) return raw;
+	throw new TargetParseError({
+		input: String(raw),
+		message: `Invalid --verbosity value "${raw}".`,
+		hint: "Pass --verbosity as 0 (default VS Code hover), 1, or 2 (expanded hover tooltip).",
 	});
 }
 
@@ -71,6 +82,12 @@ export const hoverCommand = Command.make(
 			Flag.withDefault(false),
 			Flag.withDescription(
 				"Print full untruncated signatures in compact output (sets --max-chars 0 unless --max-chars is specified) and expand all overloads.",
+			),
+		),
+		verbosity: Flag.Int("verbosity").pipe(
+			Flag.optional,
+			Flag.withDescription(
+				"Query exact VS Code / TS7 LSP hover tooltip at verbosity level 0 (default IDE tooltip), 1, or 2 (clicking '+' to expand aliases).",
 			),
 		),
 		readable: Flag.Boolean("readable").pipe(
@@ -149,9 +166,15 @@ export const hoverCommand = Command.make(
 				return;
 			}
 
+			const verbosity = yield* Effect.try({
+				try: () => parseVerbosityLevel(Option.getOrUndefined(config.verbosity)),
+				catch: (err) => err as TargetParseError,
+			});
+
 			const output = yield* tp.hover(config.targets, {
 				project: shared.project,
 				full: true,
+				verbosity,
 				includeDocs: config.docs,
 				sortUnions: config.sortUnions,
 				readable: config.readable,

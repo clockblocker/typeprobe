@@ -1306,6 +1306,239 @@ describe("typeprobe v5 Effect CLI", () => {
 		}
 	}, 20_000);
 
+	test("enclosingDeclaration preserves in-scope aliases, hover --verbosity queries TS7 LSP 0/1/2, and eval --file places virtual files without touching disk", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-enc-file-"));
+		try {
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+						allowImportingTsExtensions: true,
+					},
+					include: ["src/**/*.ts"],
+				}),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "types.ts"),
+				[
+					'interface AReading { readonly unitKind: "Reading"; readonly lang: "a"; readonly x: number }',
+					'interface BReading { readonly unitKind: "Reading"; readonly lang: "b"; readonly y: string }',
+					'interface CReading { readonly unitKind: "Reading"; readonly lang: "c"; readonly z: boolean }',
+					"type UnitMap = { a: { Reading: AReading }; b: { Reading: BReading }; c: { Reading: CReading } };",
+					'export type Reading = UnitMap[keyof UnitMap]["Reading"];',
+					'export type Mode = "OPEN" | "CLOSED" | (string & {});',
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "identity.ts"),
+				[
+					'import type { Reading } from "./types.ts";',
+					"export function sameReading(left: Reading, right: Reading): boolean {",
+					"\treturn left.lang === right.lang;",
+					"}",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "index.ts"),
+				'export { sameReading } from "./identity.ts";\nexport type { Mode, Reading } from "./types.ts";\n',
+			);
+
+			// 1. enclosingDeclaration preserves `Reading` on `sameReading` (hover + barrel audit) while `Reading` alias itself still expands
+			const hoverFn = runCli(
+				[
+					"hover",
+					`${path.join(tmpDir, "src", "identity.ts")}:sameReading`,
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(hoverFn.exitCode).toBe(0);
+			const hoverFnJson = JSON.parse(hoverFn.stdout) as {
+				results: Array<{ signature: string }>;
+			};
+			expect(hoverFnJson.results[0]!.signature).toBe(
+				"(left: Reading, right: Reading): boolean",
+			);
+
+			const auditBarrel = runCli(
+				["audit", path.join(tmpDir, "src", "index.ts"), "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(auditBarrel.exitCode).toBe(0);
+			const barrelJson = JSON.parse(auditBarrel.stdout) as {
+				files: Array<{ symbols: Array<{ name: string; signature: string }> }>;
+			};
+			const barrelSame = barrelJson.files[0]!.symbols.find((s) => s.name === "sameReading");
+			expect(barrelSame?.signature).toBe("(left: Reading, right: Reading): boolean");
+
+			const hoverAlias = runCli(
+				["hover", `${path.join(tmpDir, "src", "types.ts")}:Reading`, "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(hoverAlias.exitCode).toBe(0);
+			const hoverAliasJson = JSON.parse(hoverAlias.stdout) as {
+				results: Array<{ signature: string }>;
+			};
+			expect(hoverAliasJson.results[0]!.signature).toContain("AReading");
+			expect(hoverAliasJson.results[0]!.signature).toContain("BReading");
+			expect(hoverAliasJson.results[0]!.signature).toContain("CReading");
+
+			// 2. hover --verbosity 0 vs 1 queries exact TS7 LSP expandable hover tooltips
+			const v0 = runCli([
+				"hover",
+				`${expectTypesFile}:withoutId`,
+				"-p",
+				path.join(expectTypesDir, "tsconfig.json"),
+				"--verbosity",
+				"0",
+				"--format",
+				"json",
+			]);
+			expect(v0.exitCode).toBe(0);
+			const v0Sig = (JSON.parse(v0.stdout) as { results: Array<{ signature: string }> })
+				.results[0]!.signature;
+			expect(v0Sig).toContain('Omit<User, "id">');
+
+			const v1 = runCli([
+				"hover",
+				`${expectTypesFile}:withoutId`,
+				"-p",
+				path.join(expectTypesDir, "tsconfig.json"),
+				"--verbosity",
+				"1",
+				"--format",
+				"json",
+			]);
+			expect(v1.exitCode).toBe(0);
+			const v1Sig = (JSON.parse(v1.stdout) as { results: Array<{ signature: string }> })
+				.results[0]!.signature;
+			expect(v1Sig).toContain("id: string");
+			expect(v1Sig).toContain("name: string");
+
+			// Invalid --verbosity rejected cleanly
+			const badVerb = runCli([
+				"hover",
+				`${sampleFile}:add`,
+				"--verbosity",
+				"5",
+				"--format",
+				"json",
+			]);
+			expect(badVerb.exitCode).toBe(1);
+			expect(JSON.parse(badVerb.stderr).error).toBe("TargetParseError");
+
+			// 3. eval --file places virtual file at nested nonexistent path with relative imports + --cost + --readable + --completions (zero disk writes)
+			const virtualNestedRel = "tests/types/probe.ts";
+			const virtualNestedAbs = path.join(tmpDir, "tests", "types", "probe.ts");
+			const evalVirtual = runCli(
+				[
+					"eval",
+					"--file",
+					virtualNestedRel,
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--cost",
+					"--readable",
+					"--format",
+					"json",
+				],
+				{
+					cwd: tmpDir,
+					stdin: [
+						'import { sameReading, type Reading } from "../../src/index.ts";',
+						"export declare const r: Reading;",
+						"export const same = sameReading(r, r);",
+						"",
+					].join("\n"),
+				},
+			);
+			expect(evalVirtual.exitCode).toBe(0);
+			const evalVirtualJson = JSON.parse(evalVirtual.stdout) as {
+				passed: boolean;
+				symbols: Array<{ name: string; signature: string }>;
+				surfaceCost?: { instantiations: number; types: number };
+				checkCost?: { instantiations: number; types: number };
+			};
+			expect(evalVirtualJson.passed).toBe(true);
+			expect(evalVirtualJson.symbols.find((s) => s.name === "same")?.signature).toBe(
+				"boolean",
+			);
+			expect(evalVirtualJson.surfaceCost).toBeDefined();
+			expect(evalVirtualJson.checkCost).toBeDefined();
+			expect(fs.existsSync(virtualNestedAbs)).toBe(false);
+
+			// eval --file + --completions resolves relative imports at virtual path
+			const evalVirtualComp = runCli(
+				[
+					"eval",
+					"--file",
+					virtualNestedRel,
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--completions",
+					"--contains",
+					"OPEN,CLOSED",
+				],
+				{
+					cwd: tmpDir,
+					stdin: 'import type { Mode } from "../../src/index.ts";\nconst m: Mode = "/*|*/";\n',
+				},
+			);
+			expect(evalVirtualComp.exitCode).toBe(0);
+			expect(evalVirtualComp.stdout).toContain("contains: ok (OPEN, CLOSED)");
+			expect(fs.existsSync(virtualNestedAbs)).toBe(false);
+
+			// eval --file can overlay an existing file in memory without mutating disk
+			const existingPath = path.join(tmpDir, "src", "overlay-target.ts");
+			const originalDisk = "export const diskOnly: number = 1;\n";
+			fs.writeFileSync(existingPath, originalDisk);
+			const evalOverlay = runCli(
+				["eval", "--file", "src/overlay-target.ts", "--format", "json"],
+				{
+					cwd: tmpDir,
+					stdin: 'import type { Mode } from "./types.ts";\nexport const overlaid: Mode = "OPEN";\n',
+				},
+			);
+			expect(evalOverlay.exitCode).toBe(0);
+			const overlayJson = JSON.parse(evalOverlay.stdout) as {
+				symbols: Array<{ name: string; signature: string }>;
+			};
+			expect(overlayJson.symbols.some((s) => s.name === "overlaid")).toBe(true);
+			expect(fs.readFileSync(existingPath, "utf8")).toBe(originalDisk);
+
+			// eval --file with empty stdin falls back to reading existing disk file
+			const evalFromDisk = runCli(
+				["eval", "--file", "src/overlay-target.ts", "--format", "json"],
+				{ cwd: tmpDir, stdin: "" },
+			);
+			expect(evalFromDisk.exitCode).toBe(0);
+			expect(
+				(
+					JSON.parse(evalFromDisk.stdout) as { symbols: Array<{ name: string }> }
+				).symbols.some((s) => s.name === "diskOnly"),
+			).toBe(true);
+
+			// eval --file with empty stdin and missing path fails with FileNotFoundError
+			const evalMissing = runCli(
+				["eval", "--file", "src/no-such-file.ts", "--format", "json"],
+				{ cwd: tmpDir, stdin: "" },
+			);
+			expect(evalMissing.exitCode).toBe(1);
+			expect(JSON.parse(evalMissing.stderr).error).toBe("FileNotFoundError");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 25_000);
+
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";
 		const compiled = path.join(repoRoot, "dist", `typeprobe${ext}`);

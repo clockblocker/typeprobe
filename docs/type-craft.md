@@ -1,8 +1,8 @@
 # Type-Craft & Monorepo Guide
 
-Five type-authoring and stopping rules distilled from Effect v4 and Bun monorepo audits, followed by monorepo and CI wiring.
+Six type-authoring and stopping rules distilled from Effect v4 and Bun monorepo audits, followed by monorepo and CI wiring.
 
-## The 5 Type-Craft & Stopping Rules
+## The 6 Type-Craft & Stopping Rules
 
 ### 1. Prefer `interface extends` over `&` Intersections
 
@@ -121,7 +121,33 @@ export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
 
 **Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. On an Effect v4 GraphQL schema module, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts in user schemas.
 
-### 5. Stopping Rules
+### 5. Preserve Clean Generic Constraints & Pivot Fast on `TS2590` / Timeout
+
+**Problem:** Chasing `0`-instantiation toy scores on `eval --cost` can tempt you into widening public generic constraints with sentinel types (`unique symbol`, e.g. `L extends Language | All = All`) or layering conditional dispatch branches (`[L] extends [All] ? ... : ...`). Those patterns pass isolated concrete checks while breaking TypeScript's covariant and lazy assignability shortcuts for downstream generic callers (`<L extends SubUnion>`), triggering `TS2590` (*Expression produces a union type that is too complex to represent*) or type-checker hangs in real codebases.
+
+**Pattern:** Keep public generic constraints clean (`L extends Language = Language`), verify every candidate against a real downstream generic call site with `typeprobe eval --isolated --timeout 15`, and if you hit `TS2590` or a timeout, simplify the underlying type representation rather than stacking conditional workarounds:
+
+```ts
+// Avoid: sentinel constraint + conditional dispatch breaks generic assignability shortcuts
+declare const All: unique symbol;
+export type EntryBad<L extends Language | typeof All = typeof All> =
+	[L] extends [typeof All] ? AllEntries : EntryFor<L>;
+
+// Prefer: clean generic constraint that preserves covariant assignability for <L extends SubUnion>
+export type Entry<L extends Language = Language> = EntryMap[L];
+```
+
+```bash
+# Always probe a real downstream generic caller, not just a concrete literal call
+typeprobe eval --isolated --timeout 15 --cost -p tsconfig.json <<'EOF'
+import type { Entry, SubLanguage } from "./src/types.ts";
+export declare function consume<L extends SubLanguage>(e: Entry<L>): Entry;
+EOF
+```
+
+**Why it works:** When a generic parameter stays constrained to the real domain union without sentinel branches, TypeScript can relate `Entry<L>` to `Entry<Language>` lazily via constraint variance instead of distributing and cross-multiplying every branch. Treating `TS2590` or a `TimeoutError` as a signal to simplify prevents sunk-cost loops on doomed conditional encodings.
+
+### 6. Stopping Rules
 
 **Problem:** Chasing ever-lower instantiation numbers wastes time after real ergonomics and check latency are already healthy. This matters especially for coding agents, which can burn 10+ turns chasing `check` cost from `17k` down to `14k` after `surface` is already `< 1k` and readability issues are `0`.
 
@@ -171,7 +197,7 @@ Run `typeprobe guide --agents-md` to emit this 3-line block for coding-agent ins
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --isolated --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
 - Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```

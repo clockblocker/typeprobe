@@ -96,5 +96,5 @@ typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantia
 
 - **[CLI Reference](./cli.md)** — commands, flags, smart defaults, and compact vs JSON contracts.
 - **[Testing Library (`typeprobe/testing`)](./testing.md)** — async `bun:test` assertions, completion locks, readability rules, and direct Effect v4 `Typeprobe` service usage.
-- **[Type-Craft & Monorepo Guide](./type-craft.md)** — the 5 type-craft & stopping rules, `CodecLike` wrappers, Bun workspaces, `@effect/tsgo`, and CI gates.
+- **[Type-Craft & Monorepo Guide](./type-craft.md)** — the 6 type-craft & stopping rules, `CodecLike` wrappers, Bun workspaces, `@effect/tsgo`, and CI gates.
 - **[Architecture & Compiler Model](./architecture.md)** — TS7 virtual FS overlays, 6-step binary resolution, lazy TS6 fresh-checker cost counting, and single-binary compilation.

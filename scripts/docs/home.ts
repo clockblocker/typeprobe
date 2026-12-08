@@ -278,7 +278,7 @@ const READ_CARDS: readonly ReadCard[] = [
 		kicker: "Guide",
 		title: "Type-Craft & Monorepo Guide",
 		href: "./type-craft.html",
-		desc: "The 5 stopping rules, CodecLike wrappers, Bun workspaces, deduplicated conditional exports, @effect/tsgo, and CI gates.",
+		desc: "The 6 type-craft & stopping rules, CodecLike wrappers, Bun workspaces, deduplicated conditional exports, @effect/tsgo, and CI gates.",
 	},
 	{
 		kicker: "Internals",

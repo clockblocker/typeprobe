@@ -53,6 +53,9 @@ export class GitError extends Data.TaggedError("GitError")<{
 	readonly cause?: unknown;
 }> {}
 
+export const DEFAULT_TIMEOUT_HINT =
+	"Simplify the candidate type (avoid sentinel generic constraints or nested distributive conditionals) or pass --timeout <seconds> (0 for unlimited).";
+
 export class TimeoutError extends Data.TaggedError("TimeoutError")<{
 	readonly operation: string;
 	readonly timeoutSeconds: number;

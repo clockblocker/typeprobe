@@ -44,6 +44,8 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(res.stdout).toContain("Data.TaggedError");
 		expect(res.stdout).toContain("--completions");
 		expect(res.stdout).toContain("Type-Craft & Stopping Rules");
+		expect(res.stdout).toContain("TS2590");
+		expect(res.stdout).toContain("sentinel");
 		expect(res.stdout).toContain("typeprobe/testing");
 
 		const testing = runCli(["guide", "--testing"]);
@@ -724,9 +726,11 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(elapsed).toBeLessThan(10_000);
 		const errJson = JSON.parse(res.stderr) as {
 			error: string;
+			hint?: string;
 			details?: { timeoutSeconds: number };
 		};
 		expect(errJson.error).toBe("TimeoutError");
+		expect(errJson.hint).toContain("sentinel generic constraints");
 		expect(errJson.details?.timeoutSeconds).toBe(1);
 
 		// 2. TS6 Worker timeout hard-kills synchronous checker loop and recovers on next call
@@ -746,6 +750,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		}
 		expect(Date.now() - t1).toBeLessThan(5_000);
 		expect(caught).toBeInstanceOf(TimeoutError);
+		expect((caught as TimeoutError).hint).toContain("sentinel generic constraints");
 
 		// Next TS6 Worker call succeeds cleanly on a fresh worker
 		const recovered = await measureTs6PositionCosts(

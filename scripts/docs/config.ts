@@ -60,7 +60,7 @@ export const PAGES: readonly PageDef[] = [
 		description:
 			"Type-craft patterns, stopping rules, CodecLike wrappers, Bun workspaces, conditional package exports, @effect/tsgo, and CI gates.",
 		subItems: [
-			{ label: "The 5 Rules", href: "./type-craft.html#the-5-type-craft-stopping-rules" },
+			{ label: "The 6 Rules", href: "./type-craft.html#the-6-type-craft-stopping-rules" },
 			{ label: "Monorepo Integration", href: "./type-craft.html#monorepo-integration" },
 		],
 	},

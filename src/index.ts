@@ -21,6 +21,7 @@ export {
 export {
 	CompilerError,
 	CompilerNotFoundError,
+	DEFAULT_TIMEOUT_HINT,
 	FileNotFoundError,
 	type FormattedAgentError,
 	formatAgentError,

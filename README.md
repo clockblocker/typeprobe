@@ -123,6 +123,7 @@ Effect v4 users can also consume `Typeprobe` and `TypeprobeLive` directly from `
 - Annotate exported schema/factory boundaries (`export const X: Schema.Decoder<T>` / `Schema.Codec<T>`) to stop recursive inference and `.d.ts` bloat.
 - Open literal unions: use `"a" | "b" | (string & {})` (verify autocomplete with CLI `eval --completions --contains a,b` / `hover --completions`, or `inferredCompletions`; never `Exclude`).
 - Never game `--cost` by erasing compile-time verification (`as unknown as`, `Record<string, AnySchema>`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin `CodecLike<out A>` wrappers when Effect's full `Schema.Codec` hierarchy is hot).
+- Preserve clean generic constraints & pivot fast on `TS2590` / timeout: never widen public generic constraints with sentinel types (`unique symbol`, e.g. `L extends Language | All = All`) or layer conditional dispatch branches just to chase `0`-inst toy scores — that breaks TypeScript's covariant/lazy assignability shortcuts for downstream generic callers (`<L extends SubUnion>`). Always test a real downstream generic call site via `typeprobe eval --isolated --timeout 15`, and if you hit `TS2590` or a timeout, simplify the representation rather than layering conditional workarounds.
 - Stopping rule: once readability issues = `0`, `surface` cost is low (`<1k` inst/module), and `tsc` check time is fast, stop micro-optimizing `check` cost.
 
 ## Compiler Model

@@ -71,6 +71,7 @@ import {
 } from "../core/type-analysis.ts";
 import {
 	CompilerError,
+	DEFAULT_TIMEOUT_HINT,
 	FileNotFoundError,
 	GitError,
 	SymbolNotFoundError,
@@ -536,7 +537,7 @@ function createOperationDeadline(
 			operation,
 			timeoutSeconds: sec,
 			message: `Type-check timed out after ${sec}s during ${operation} — likely combinatorial/union explosion in a candidate type.`,
-			hint: "Simplify the type (break deep distributive/nested lookups or annotate boundaries), or pass --timeout <seconds> (0 for unlimited).",
+			hint: DEFAULT_TIMEOUT_HINT,
 		});
 	const fireCleanups = () => {
 		for (const fn of cleanups) {

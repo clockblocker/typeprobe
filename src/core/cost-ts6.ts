@@ -1,4 +1,4 @@
-import { CompilerError, TimeoutError } from "../errors.ts";
+import { CompilerError, DEFAULT_TIMEOUT_HINT, TimeoutError } from "../errors.ts";
 import type { CostMeasureCoreOptions, CostMeasureResult, CostPosition } from "./cost-ts6-core.ts";
 
 export type { CostMeasureResult, CostPosition };
@@ -59,7 +59,7 @@ function runWithWorkerTimeout(
 					operation: opLabel,
 					timeoutSeconds: sec,
 					message: `Type-check timed out after ${sec}s during ${opLabel} — likely combinatorial/union explosion in a candidate type.`,
-					hint: "Simplify the type (break deep distributive/nested lookups or annotate boundaries), or pass --timeout <seconds> (0 for unlimited).",
+					hint: DEFAULT_TIMEOUT_HINT,
 				}),
 			);
 		}, timeoutMs);

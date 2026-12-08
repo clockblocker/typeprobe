@@ -4,7 +4,12 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CompilerError, CompilerNotFoundError, TimeoutError } from "../errors.ts";
+import {
+	CompilerError,
+	CompilerNotFoundError,
+	DEFAULT_TIMEOUT_HINT,
+	TimeoutError,
+} from "../errors.ts";
 import type { CompilerInfo, ProjectCost } from "../schema.ts";
 
 const execFileAsync = promisify(execFile);
@@ -292,7 +297,7 @@ export async function runTs7ExtendedDiagnostics(
 				operation: "TS7 --extendedDiagnostics",
 				timeoutSeconds: sec,
 				message: `Type-check timed out after ${sec}s during --project-cost — likely combinatorial/union explosion in project types.`,
-				hint: "Simplify hot types or pass --timeout <seconds> (0 for unlimited).",
+				hint: DEFAULT_TIMEOUT_HINT,
 			});
 		}
 		stdout = e.stdout ?? "";

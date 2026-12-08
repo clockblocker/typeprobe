@@ -2,11 +2,12 @@
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Cause, Effect, Layer } from "effect";
 import { CliError, CliOutput, Command } from "effect/cli";
+import pkg from "../package.json" with { type: "json" };
 import { rootCommand } from "./cli/root.ts";
 import { formatAgentError, isTypeprobeError, renderAgentErrorText } from "./errors.ts";
 import { TypeprobeLive } from "./services/Typeprobe.ts";
 
-const VERSION = "5.0.0";
+const VERSION = pkg.version;
 
 // Gracefully exit on broken pipes (e.g. `typeprobe ... | head -n 5`) with exit 0 and no stack trace.
 const ignoreEpipe = (err: NodeJS.ErrnoException) => {

@@ -34,6 +34,10 @@
 	"bin": {
 		"typeprobe": "./src/bin.ts"
 	},
+	"files": [
+		"src",
+		"!src/__tests__"
+	],
 	"scripts": {
 		"dev": "bun run src/bin.ts",
 		"typecheck": "bun --bun x tsc --noEmit",
@@ -41,7 +45,8 @@
 		"lint": "bunx biome check .",
 		"build": "bun run scripts/build.ts",
 		"docs:build": "bun run scripts/build-docs.ts",
-		"ci": "bun run typecheck && bun run lint && bun test && bun run build"
+		"ci": "bun run typecheck && bun run lint && bun test && bun run build",
+		"prepublishOnly": "bun run ci"
 	},
 	"dependencies": {
 		"@effect/platform-bun": "4.2.1",

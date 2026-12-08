@@ -1,5 +1,26 @@
 # typeprobe (formerly prinfer)
 
+## 5.0.0
+
+### Breaking Changes
+
+- **TypeScript 7+ & Effect v4 rewrite (Bun >= 1.3.0)**: `typeprobe` is rebuilt on TypeScript 7 (`typescript@^7.0.2`), Effect v4 (`effect@4.2.1`), and Bun (`bun >= 1.3.0`), shipping as a standalone compiled CLI (`bun run build` -> `dist/typeprobe`) and a Bun-native package (`typeprobe`, `typeprobe/testing`).
+- **Async `typeprobe/testing` API**: `expectType`, `expectTypes`, `inferredType`, `inferredTypeInfo`, `inferredCompletions`, and `inferredTypeCost` are now `async` and share one idle-`unref()`'d TS7 session per test process (removing the synchronous `Atomics.wait` worker-thread hacks).
+- **Removed MCP server & legacy integrations**: dropped `typeprobe mcp`, `typeprobe-mcp`, `typeprobe setup`, `server.json` (MCP Registry), Smithery `mcpb` bundle, the Claude Code plugin, the deprecated `typeprobe/vitest` entrypoint, and the `prinfer` forwarding shim. Coding agents invoke the CLI directly (run `typeprobe guide --agents-md` for the drop-in snippet).
+
+### Major Changes
+
+- **7 CLI commands** (`audit`, `diff`, `hover`, `api`, `eval`, `trace`, `guide`) sharing `-p/--project`, `-f/--format compact|json`, and hard `--timeout <seconds>` watchdogs that kill hung TS7 processes and terminate TS6 cost workers cleanly.
+- **`typeprobe audit`**: audits files, barrels, and `package.json` exports for hover readability (`--readable`), silent `any` leaks (`--no-any`), structural metrics (`--sort chars|inst`, `--top`), `surface` + `check` (`own + imported`) instantiation budgets (`--max-instantiations`, `--max-check-instantiations`, `--max-total-instantiations`), and solution `tsconfig.json` visibility.
+- **`typeprobe diff`**: semantically diffs exported type surfaces against any git ref in memory via TS7 virtual FS overlays without touching the working tree, with positional path/directory scoping, barrel diffing, `--fail-on-regressions`, and inline `[REGRESSION: ...]` reason tags.
+- **`typeprobe hover`**: inspects TS7 hover signatures, VS Code LSP hover verbosity (`--verbosity 0|1|2`), structural metrics, readability checks, and cursor `--completions`.
+- **`typeprobe api`**: queries TS7-resolved exports and own members of installed packages (in an isolated single-file virtual tsconfig), workspace packages, or local modules with AST headers, merged symbols, multi-symbol queries, and `--grep` filtering.
+- **`typeprobe eval`**: type-checks, benchmarks (`--cost`, `--no-any`), and locks `/*|*/` `--completions` on in-memory snippets via stdin or virtual `--file <path>` (isolated single-file mode by default; `--full-project` opt-out).
+- **`typeprobe trace`**: profiles whole-project TS7 check time (`--generateTrace`) into directory rollups, slowest files, hot `file:line:col` expressions with source snippets, and depth-limit warnings.
+- **`typeprobe guide`**: prints the CLI cheat sheet, `typeprobe/testing` reference (`--testing`), or drop-in `AGENTS.md` snippet (`--agents-md`).
+- **Lazy TypeScript 6 cost worker & Effect v4 service**: `typescript6` (`npm:typescript@^6.0.3`) is lazy-loaded only when cost metrics or budgets are requested, with 108 gzipped `lib.*.d.ts` files embedded in compiled binaries and a shared scoped Bun `Worker`. Effect v4 consumers can also use `Typeprobe` and `TypeprobeLive` from `"typeprobe"`.
+- **Docs site**: added a 5-page static GitHub Pages docs site (`docs/`, built via `bun run docs:build` and deployed on push to `master`).
+
 ## 4.0.0
 
 ### Major Changes

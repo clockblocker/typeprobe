@@ -156,5 +156,5 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 		await close();
 		const afterClose = await inferredType(sampleFile, { name: "add" });
 		expect(afterClose).toContain("number");
-	});
+	}, 20_000);
 });

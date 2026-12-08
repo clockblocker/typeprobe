@@ -39,7 +39,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(res.stdout).toContain("typeprobe hover");
 		expect(res.stdout).toContain("typeprobe api");
 		expect(res.stdout).toContain("typeprobe eval");
-		expect(res.stdout).toContain("--isolated");
+		expect(res.stdout).toContain("--full-project");
 		expect(res.stdout).toContain("--timeout");
 		expect(res.stdout).toContain("Data.TaggedError");
 		expect(res.stdout).toContain("--completions");
@@ -610,7 +610,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		}
 	}, 15_000);
 
-	test("eval --isolated inherits tsconfig paths & compilerOptions without loading tsconfig.include files", () => {
+	test("eval defaults to isolated single-file mode and supports --full-project / --no-isolated opt-out", () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-isolated-"));
 		try {
 			fs.mkdirSync(path.join(tmpDir, "src", "lib"), { recursive: true });
@@ -643,16 +643,21 @@ describe("typeprobe v5 Effect CLI", () => {
 				path.join(tmpDir, "src", "lib", "widget.ts"),
 				'export type Status = "OPEN" | "CLOSED" | (string & {});\nexport interface Widget { readonly id: string; readonly status: Status; }\n',
 			);
-			// Unrelated broken/heavy file included in tsconfig.json — must NOT be loaded in --isolated mode
+			// Unimported project-local ambient declaration — excluded by default isolated mode, included by --full-project / --no-isolated
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "ambient.d.ts"),
+				"declare const __PROJECT_AMBIENT__: number;\n",
+			);
+			// Unrelated broken/heavy file included in tsconfig.json — must NOT be loaded in default isolated mode
 			fs.writeFileSync(
 				path.join(tmpDir, "src", "unrelated-broken.ts"),
 				"export const nope: number = 'broken';\nexport type BadGlobal = NonExistentSymbol;\n",
 			);
 
+			// 1. Default eval runs isolated without passing --isolated
 			const res = runCli(
 				[
 					"eval",
-					"--isolated",
 					"--cost",
 					"--no-any",
 					"-p",
@@ -681,11 +686,20 @@ describe("typeprobe v5 Effect CLI", () => {
 			expect(json.surfaceCost).toBeDefined();
 			expect(json.checkCost).toBeDefined();
 
-			// Also verify --isolated works with --completions
+			// 2. Backwards-compatible --isolated alias still works as a no-op
+			const isoAlias = runCli(
+				["eval", "--isolated", "-p", path.join(tmpDir, "tsconfig.json")],
+				{
+					cwd: tmpDir,
+					stdin: 'import type { Widget } from "@lib/widget.ts";\nexport type W = Widget["id"];\n',
+				},
+			);
+			expect(isoAlias.exitCode).toBe(0);
+
+			// 3. Default isolated mode works with --completions
 			const compRes = runCli(
 				[
 					"eval",
-					"--isolated",
 					"--completions",
 					"--contains",
 					"OPEN,CLOSED",
@@ -699,10 +713,47 @@ describe("typeprobe v5 Effect CLI", () => {
 			);
 			expect(compRes.exitCode).toBe(0);
 			expect(compRes.stdout).toContain("contains: ok (OPEN, CLOSED)");
+
+			// 4. Unimported ambient .d.ts fails in default isolated mode, succeeds with --full-project and --no-isolated
+			const ambientIsolated = runCli(["eval", "-p", path.join(tmpDir, "tsconfig.json")], {
+				cwd: tmpDir,
+				stdin: "export const n = __PROJECT_AMBIENT__;\n",
+			});
+			expect(ambientIsolated.exitCode).toBe(1);
+			expect(ambientIsolated.stdout).toContain("TS2304");
+
+			const ambientFull = runCli(
+				[
+					"eval",
+					"--full-project",
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+					"--format",
+					"json",
+				],
+				{
+					cwd: tmpDir,
+					stdin: "export const n = __PROJECT_AMBIENT__;\n",
+				},
+			);
+			expect(ambientFull.exitCode).toBe(0);
+			const ambientFullJson = JSON.parse(ambientFull.stdout) as {
+				symbols: Array<{ name: string; signature: string }>;
+			};
+			expect(ambientFullJson.symbols.find((s) => s.name === "n")?.signature).toBe("number");
+
+			const ambientNoIso = runCli(
+				["eval", "--no-isolated", "-p", path.join(tmpDir, "tsconfig.json")],
+				{
+					cwd: tmpDir,
+					stdin: "export const n = __PROJECT_AMBIENT__;\n",
+				},
+			);
+			expect(ambientNoIso.exitCode).toBe(0);
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
-	}, 20_000);
+	}, 25_000);
 
 	test("--timeout kills hung combinatorial TS7 eval and TS6 Worker cleanly with TimeoutError", async () => {
 		const dRef = "$" + "{D}";
@@ -718,7 +769,7 @@ describe("typeprobe v5 Effect CLI", () => {
 
 		// 1. CLI TS7 timeout kills child cleanly and exits 1 with structured TimeoutError JSON
 		const t0 = Date.now();
-		const res = runCli(["eval", "--isolated", "--timeout", "1", "--format", "json"], {
+		const res = runCli(["eval", "--timeout", "1", "--format", "json"], {
 			stdin: bomb,
 		});
 		const elapsed = Date.now() - t0;

@@ -55,7 +55,7 @@ Shared flags on all commands: `-p, --project <tsconfig>`, `-f, --format compact|
 | Command | Purpose |
 | --- | --- |
 | `typeprobe api <specifier\|dir\|file> [symbol...]` | Explore TS7-resolved exports of installed packages (`effect/Schema`), workspace dirs, or local modules. Own members by default, full AST headers, collapsed overloads, and `--grep <re>` filtering on listings *and* targeted symbol members. |
-| `typeprobe eval [code]` | Type-check, A/B-benchmark (`--isolated --timeout 15 --cost --readable --no-any`), or lock `/*\|*/` cursor completions (`--completions --contains`) on a snippet in memory inside the project's real `tsconfig.json` & `node_modules` (auto-reads piped stdin). |
+| `typeprobe eval [code]` | Type-check, A/B-benchmark (`--timeout 15 --cost --readable --no-any`), or lock `/*\|*/` cursor completions (`--completions --contains`) on a snippet in memory inside the project's real `tsconfig.json` & `node_modules` (fast single-file isolated mode by default; pass `--full-project` for unimported ambient `.d.ts`; auto-reads piped stdin). |
 | `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) across barrels (`export type`-aware) and deduplicated `package.json` `exports` (source `.ts` over `dist/*.d.ts`). Gates readability (exempting `Data.TaggedError` / `Data.Error`), silent `any` leaks (`--no-any`), grouped/capped compact violations, and `surface` + `check` instantiation budgets (`--cost`). |
 | `typeprobe diff [base-ref]` | Semantic diff of exported type surfaces against `base-ref` (default `HEAD`) in memory via TS7's virtual FS overlay — zero repo mutations. Pass `--fail-on-regressions --no-any` in CI. |
 | `typeprobe hover <target...>` | Inspect 1+ targets (`file:name`, `file:line:text`, `file:line:col`) or LSP cursor completions (`--completions --contains`) in one warm TS7 session with structural metrics & readability checks. |
@@ -68,8 +68,8 @@ Shared flags on all commands: `-p, --project <tsconfig>`, `-f, --format compact|
 typeprobe api effect/Schema Codec Decoder Struct Struct.Fields -p tsconfig.json
 typeprobe api typescript/unstable/async Checker --grep "Export|Alias" -p tsconfig.json
 
-# Fast single-file repro or A/B benchmark in memory via stdin (zero scratch .ts files, inherits tsconfig options)
-echo 'import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String })' | typeprobe eval --isolated --timeout 15 -p tsconfig.json --cost --no-any
+# Fast single-file repro or A/B benchmark in memory via stdin (isolated by default, zero scratch .ts files, inherits tsconfig options)
+echo 'import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String })' | typeprobe eval --timeout 15 -p tsconfig.json --cost --no-any
 
 # Lock open-union autocomplete directly via CLI (zero fixture files)
 echo 'type State = "OPEN" | "CLOSED" | (string & {}); const s: State = "/*|*/";' | typeprobe eval --completions --contains OPEN,CLOSED
@@ -87,7 +87,7 @@ Run `typeprobe guide --agents-md` to print this 3-line block for coding agents:
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --isolated --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
 - Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```
@@ -123,7 +123,7 @@ Effect v4 users can also consume `Typeprobe` and `TypeprobeLive` directly from `
 - Annotate exported schema/factory boundaries (`export const X: Schema.Decoder<T>` / `Schema.Codec<T>`) to stop recursive inference and `.d.ts` bloat.
 - Open literal unions: use `"a" | "b" | (string & {})` (verify autocomplete with CLI `eval --completions --contains a,b` / `hover --completions`, or `inferredCompletions`; never `Exclude`).
 - Never game `--cost` by erasing compile-time verification (`as unknown as`, `Record<string, AnySchema>`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin `CodecLike<out A>` wrappers when Effect's full `Schema.Codec` hierarchy is hot).
-- Preserve clean generic constraints & pivot fast on `TS2590` / timeout: never widen public generic constraints with sentinel types (`unique symbol`, e.g. `L extends Language | All = All`) or layer conditional dispatch branches just to chase `0`-inst toy scores — that breaks TypeScript's covariant/lazy assignability shortcuts for downstream generic callers (`<L extends SubUnion>`). Always test a real downstream generic call site via `typeprobe eval --isolated --timeout 15`, and if you hit `TS2590` or a timeout, simplify the representation rather than layering conditional workarounds.
+- Preserve clean generic constraints & pivot fast on `TS2590` / timeout: never widen public generic constraints with sentinel types (`unique symbol`, e.g. `L extends Language | All = All`) or layer conditional dispatch branches just to chase `0`-inst toy scores — that breaks TypeScript's covariant/lazy assignability shortcuts for downstream generic callers (`<L extends SubUnion>`). Always test a real downstream generic call site via `typeprobe eval --timeout 15`, and if you hit `TS2590` or a timeout, simplify the representation rather than layering conditional workarounds.
 - Stopping rule: once readability issues = `0`, `surface` cost is low (`<1k` inst/module), and `tsc` check time is fast, stop micro-optimizing `check` cost.
 
 ## Compiler Model

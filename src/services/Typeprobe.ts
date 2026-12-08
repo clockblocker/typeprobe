@@ -145,6 +145,7 @@ export interface EvalOptions {
 	readonly noAny?: boolean;
 	readonly includeCost?: boolean;
 	readonly sortUnions?: boolean;
+	/** Fast single-file isolated mode inheriting tsconfig options without loading tsconfig.include (default: true). */
 	readonly isolated?: boolean;
 	readonly timeoutMs?: number;
 }
@@ -196,6 +197,7 @@ export interface EvalCompletionsOptions {
 	readonly line?: number;
 	readonly column?: number;
 	readonly contains?: readonly string[];
+	/** Fast single-file isolated mode inheriting tsconfig options without loading tsconfig.include (default: true). */
 	readonly isolated?: boolean;
 	readonly timeoutMs?: number;
 }
@@ -2611,7 +2613,7 @@ export function makeTypeprobeService(): {
 		const ref = resolveProjectRef(cwd, options.project);
 		const compiler = resolveTs7Executable(ref.root);
 
-		const isolated = Boolean(options.isolated);
+		const isolated = options.isolated ?? true;
 		const evalFileName = "__typeprobe_eval__.ts";
 		const { evalFile, effectiveProjectFile, virtualFs } = createEvalVirtualFs(
 			ref,
@@ -2944,7 +2946,7 @@ export function makeTypeprobeService(): {
 			ref,
 			evalFileName,
 			cleanCode,
-			Boolean(options.isolated),
+			options.isolated ?? true,
 		);
 
 		const expected = options.contains?.filter((s) => s.length > 0) ?? [];

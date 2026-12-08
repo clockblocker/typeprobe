@@ -58,10 +58,16 @@ export const evalCommand = Command.make(
 				"Read snippet from a file and evaluate it inside the target project's tsconfig.json & node_modules.",
 			),
 		),
-		isolated: Flag.Boolean("isolated").pipe(
+		fullProject: Flag.Boolean("full-project").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Fast single-file project inheriting -p tsconfig compilerOptions & node_modules without loading tsconfig.include files.",
+				"Load all tsconfig.include files instead of default fast single-file isolated mode (use when a snippet depends on unimported ambient .d.ts files or module augmentations).",
+			),
+		),
+		isolated: Flag.Boolean("isolated").pipe(
+			Flag.withDefault(true),
+			Flag.withDescription(
+				"Fast single-file project inheriting -p tsconfig compilerOptions & node_modules without loading tsconfig.include files (default: true; pass --full-project or --no-isolated to load the full project).",
 			),
 		),
 		full: Flag.Boolean("full").pipe(
@@ -161,6 +167,7 @@ export const evalCommand = Command.make(
 			}
 
 			const timeoutMs = resolveTimeoutMs(shared.timeout, DEFAULT_FAST_TIMEOUT_SECONDS);
+			const isolated = config.isolated && !config.fullProject;
 			const expectedContains = parseContainsFlags(config.contains);
 			const wantsCompletions =
 				config.completions || expectedContains.length > 0 || snippet.includes("/*|*/");
@@ -174,7 +181,7 @@ export const evalCommand = Command.make(
 					line: cursor?.line,
 					column: cursor?.column,
 					contains: expectedContains,
-					isolated: config.isolated,
+					isolated,
 					timeoutMs,
 				});
 				if (shared.format === "json") {
@@ -202,7 +209,7 @@ export const evalCommand = Command.make(
 				noAny: config.noAny,
 				includeCost: config.cost,
 				sortUnions: config.sortUnions,
-				isolated: config.isolated,
+				isolated,
 				timeoutMs,
 			});
 
@@ -222,6 +229,6 @@ export const evalCommand = Command.make(
 		}),
 ).pipe(
 	Command.withDescription(
-		"Type-check and inspect a TypeScript snippet in-memory inside the target project's tsconfig.json & node_modules (supports auto-stdin).",
+		"Type-check and inspect a TypeScript snippet in-memory inside the target project's tsconfig.json & node_modules (isolated single-file mode by default; supports auto-stdin).",
 	),
 );

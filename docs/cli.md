@@ -183,7 +183,7 @@ typeprobe api ./packages/my-lib
 
 **When to use it:** Prototype a type-level snippet, verify how an Effect or schema expression infers, or assert cursor completions without creating a scratch `.ts` file on disk.
 
-Evaluates a TypeScript snippet in memory at `<projectRoot>/__typeprobe_eval__.ts` via TS7's virtual FS, so relative imports (`./src/...`) and installed packages (`effect/Schema`, workspace libraries) resolve identically to real files. Prints diagnostics first (exiting `1` on errors), then inferred types for all `export`ed declarations (or all top-level declarations if none are exported).
+Evaluates a TypeScript snippet in memory at `<projectRoot>/__typeprobe_eval__.ts` via TS7's virtual FS, so relative imports (`./src/...`) and installed packages (`effect/Schema`, workspace libraries) resolve identically to real files. Runs in **fast single-file isolated mode by default** — inheriting `-p tsconfig`'s `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without loading unrelated `tsconfig.include` files (pass `--full-project` when a snippet relies on unimported project-local ambient `.d.ts` files or module augmentations). Prints diagnostics first (exiting `1` on errors), then inferred types for all `export`ed declarations (or all top-level declarations if none are exported).
 
 ### Input Methods
 
@@ -208,11 +208,14 @@ EOF
 ```
 
 ```bash
-# Fast single-file repro against a huge monorepo package (inherits compilerOptions/paths without loading tsconfig.include)
-typeprobe eval --isolated --timeout 15 -p packages/app/tsconfig.json --cost --no-any <<'EOF'
+# Fast single-file repro against a huge monorepo package (isolated by default — inherits compilerOptions/paths without loading tsconfig.include)
+typeprobe eval --timeout 15 -p packages/app/tsconfig.json --cost --no-any <<'EOF'
 import type { Widget } from "@lib/types";
 export type Check = Widget["id"];
 EOF
+
+# Opt into loading all tsconfig.include files when relying on unimported project-local ambient .d.ts files
+typeprobe eval --full-project -p packages/app/tsconfig.json <<< 'export const ok = __AMBIENT_GLOBAL__;'
 
 # A/B-benchmark two candidate type designs before editing source or codegen
 typeprobe eval -p tsconfig.json --cost --no-any <<'EOF'
@@ -239,7 +242,8 @@ typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 | `[code]` | — | Inline TypeScript snippet, or `"-"` to read stdin (piped stdin is auto-detected when omitted). |
 | `--stdin` | `false` | Explicitly read the TypeScript snippet from stdin. |
 | `--file <path>` | — | Read the snippet from a file and evaluate it inside the target project's `tsconfig.json`. |
-| `--isolated` | `false` | Fast single-file project inheriting `-p tsconfig` `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without loading `tsconfig.include` files. Ideal with `--timeout 15` when prototyping distributive conditionals, nested lookups, or large unions. |
+| `--full-project` | `false` | Load all files matched by `tsconfig.include` instead of the default fast single-file isolated mode. Use when a snippet depends on unimported project-local ambient `.d.ts` files or module augmentations. |
+| `--isolated` | `true` | Fast single-file project inheriting `-p tsconfig` `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without loading `tsconfig.include` files (default on; pass `--full-project` or `--no-isolated` to disable). |
 | `--cost` | `false` | Measure per-symbol, `surface`, and `check` body instantiations via lazy TS6 checker. |
 | `--readable` | `false` | Gate: exit `1` if any inferred snippet type has readability issues. |
 | `--no-any` | `false` | Gate: exit `1` if any inferred snippet type leaks `any`. |
@@ -267,7 +271,7 @@ Put just those 3 lines into `AGENTS.md` so coding agents use `api`, `eval`, `aud
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --isolated --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
 - Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```

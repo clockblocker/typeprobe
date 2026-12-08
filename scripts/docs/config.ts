@@ -9,14 +9,15 @@ export const PAGES: readonly PageDef[] = [
 		source: "docs/index.md",
 		navLabel: "Overview",
 		section: "Start Here",
-		title: "typeprobe — TypeScript 7+ Type-Surface Toolkit for Humans & Coding Agents",
+		title: "typeprobe — TypeScript 7 Type-Surface Toolkit for Humans & Coding Agents",
 		description:
-			"TypeScript 7+ type-surface toolkit for humans and coding agents — benchmark type designs in memory (eval), inspect package APIs without reading .d.ts walls (api), and catch hover explosions, silent any leaks, broken autocomplete, and runaway instantiations (audit, diff).",
+			"Inspect, benchmark, and gate TypeScript exported type surfaces — catch 40 KB hover walls, silent any leaks, broken autocomplete, and runaway instantiations.",
 		isHome: true,
 		subItems: [
-			{ label: "For Coding Agents", href: "./index.html#for-coding-agents-30-second-setup" },
-			{ label: "Empirical Results", href: "./index.html#empirical-results" },
+			{ label: "Quick Start", href: "./index.html#quick-start" },
 			{ label: "The 6 Commands", href: "./index.html#the-6-commands" },
+			{ label: "Evidence & ROI", href: "./index.html#evidence-roi" },
+			{ label: "For Coding Agents", href: "./index.html#for-coding-agents" },
 		],
 	},
 	{
@@ -26,7 +27,7 @@ export const PAGES: readonly PageDef[] = [
 		section: "Reference",
 		title: "CLI Reference — typeprobe v5",
 		description:
-			"Complete reference for audit, diff, hover, api, eval, and guide commands, flags, smart defaults, and JSON contracts.",
+			"Complete reference for audit, diff, hover, api, eval, and guide commands, flags, smart defaults, watchdog timeouts, and JSON contracts.",
 		subItems: [
 			{ label: "audit", href: "./cli.html#typeprobe-audit" },
 			{ label: "diff", href: "./cli.html#typeprobe-diff" },
@@ -43,12 +44,36 @@ export const PAGES: readonly PageDef[] = [
 		section: "Reference",
 		title: "Testing Library (typeprobe/testing) — typeprobe v5",
 		description:
-			"Async bun:test assertions, completion locks, readability rules, fixture patterns, and Effect v4 Typeprobe service usage.",
+			"Async type-surface assertions for bun:test and Vitest, cursor completion locks, readability rules, fixture patterns, and Effect v4 Typeprobe service usage.",
 		subItems: [
 			{ label: "Target Selectors", href: "./testing.html#target-selectors" },
 			{ label: "Core Helpers", href: "./testing.html#core-helpers" },
 			{ label: "Readability Rules", href: "./testing.html#readability-rules-built-in-exemptions" },
 			{ label: "Effect v4 Service", href: "./testing.html#consuming-typeprobe-directly-in-effect-v4" },
+		],
+	},
+	{
+		slug: "benchmarks",
+		source: "docs/benchmarks.md",
+		navLabel: "Benchmarks & Field Notes",
+		section: "Evidence",
+		title: "Benchmarks & Field Notes — typeprobe v5",
+		description:
+			"Blinded A/B protocol, verified 4-arm better-gh Effect v4 GraphQL schema results, honest tradeoffs, and real failure modes that shaped typeprobe v5.",
+		subItems: [
+			{ label: "Evaluation Protocol", href: "./benchmarks.html#evaluation-protocol" },
+			{
+				label: "better-gh Case Study",
+				href: "./benchmarks.html#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring",
+			},
+			{
+				label: "Field Notes",
+				href: "./benchmarks.html#field-notes-real-failure-modes-that-shaped-typeprobe-v5",
+			},
+			{
+				label: "When It Pays Off",
+				href: "./benchmarks.html#when-typeprobe-pays-off-and-when-plain-tsc-is-enough",
+			},
 		],
 	},
 	{
@@ -71,12 +96,13 @@ export const PAGES: readonly PageDef[] = [
 		section: "Internals",
 		title: "Architecture & Compiler Model — typeprobe v5",
 		description:
-			"TS7-primary engine, virtual FS overlays, compiler binary resolution, lazy TS6 fresh-checker cost counting, and single-binary compilation.",
+			"TS7-primary engine, virtual FS overlays, compiler binary resolution, lazy shared-worker TS6 cost counting, watchdog timeouts, and single-binary compilation.",
 	},
 ];
 
 export const NAV_GROUPS: readonly NavGroup[] = [
 	{ label: "Start Here", slugs: ["index"] },
 	{ label: "Reference", slugs: ["cli", "testing"] },
-	{ label: "Guides & Internals", slugs: ["type-craft", "architecture"] },
+	{ label: "Evidence & Guides", slugs: ["benchmarks", "type-craft"] },
+	{ label: "Internals", slugs: ["architecture"] },
 ];

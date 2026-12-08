@@ -1513,6 +1513,17 @@ kbd {
 	font-size: 11.5px;
 }
 
+.inspector-caption a {
+	color: var(--accent);
+	font-weight: 500;
+	text-decoration: none;
+}
+
+.inspector-caption a:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
 @keyframes tp-pop-in {
 	from {
 		opacity: 0;
@@ -1785,6 +1796,10 @@ kbd {
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 12px;
 	margin: 20px 0 8px;
+}
+
+.read-card-wide {
+	grid-column: 1 / -1;
 }
 
 .cmd-card,

@@ -1,11 +1,11 @@
 # Testing Library (`typeprobe/testing`)
 
-`typeprobe/testing` provides `async` type-surface assertions for `bun:test` and Effect tests. There are no synchronous worker-thread (`Atomics.wait`) hacks — calls share one idle-`unref()`'d TS7 session per test process.
+`typeprobe/testing` provides `async` type-surface assertions for `bun:test`, Vitest, and Effect tests. There are no synchronous worker-thread (`Atomics.wait`) hacks — calls share one idle-`unref()`'d TS7 session per test process.
 
-> **Portability Rule:** Never add a local `file:` or path dependency on `typeprobe` to a repo that does not already depend on it — it breaks `bun install` on CI and other machines.
+## Choosing CLI vs. `typeprobe/testing`
 
-- **Repo does not depend on `typeprobe`**: gate types via the `typeprobe` CLI (`audit --readable --no-any --cost`, `hover --completions --contains ...`, `eval --completions --contains ...`) or `tsc --noEmit`, guarding CLI tests on `typeprobe` being on `PATH`.
-- **Repo depends on `typeprobe`**: import `typeprobe/testing` directly, and inspect its exact exports with `typeprobe api typeprobe/testing` or `typeprobe api typeprobe`.
+- **Standalone CLI (zero repo dependencies)**: run `typeprobe audit --readable --no-any --cost`, `typeprobe diff origin/main --fail-on-regressions`, or `typeprobe eval --completions --contains ...` directly from `PATH` when you want CI or local checks without adding a package to `package.json`.
+- **In-suite assertions (`typeprobe/testing`)**: install `typeprobe` as a devDependency when you want type snapshots, readability assertions, instantiation budgets, and autocomplete locks directly inside your test files. Inspect its exact exported signatures anytime with `typeprobe api typeprobe/testing` or `typeprobe api typeprobe`.
 
 ## Quick Example (`bun:test`)
 
@@ -190,7 +190,7 @@ declare const probe: Status;
 const _completionProbe: Status = "";
 ```
 
-Nothing in the fixture runs at runtime — `bun:test` never imports it, and `typeprobe/testing` reads it statically through TS7. For quick or zero-dependency autocomplete checks, you do not need a fixture file at all — run `typeprobe eval --completions --contains OPEN,CLOSED` with an inline `/*|*/` marker.
+Nothing in the fixture runs at runtime — your test runner never imports it, and `typeprobe/testing` reads it statically through TS7. For quick or zero-dependency autocomplete checks, you do not need a fixture file at all — run `typeprobe eval --completions --contains OPEN,CLOSED` with an inline `/*|*/` marker.
 
 ---
 

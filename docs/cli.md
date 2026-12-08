@@ -28,7 +28,7 @@ Every command accepts three shared flags:
 Audits exported declarations (or `--all` top-level declarations) across files, globs, directories, or `package.json` paths.
 
 ```bash
-typeprobe audit packages/battery/auth --readable --no-any --cost --max-total-instantiations 10000
+typeprobe audit packages/auth --readable --no-any --cost --max-total-instantiations 10000
 typeprobe audit src/schema.ts --cost --max-check-instantiations 25000 --sort cost --top 20
 typeprobe audit package.json --readable --format json
 ```
@@ -40,7 +40,7 @@ typeprobe audit package.json --readable --format json
 - **Auto sort & tie-breaking**: omitting `--sort` picks `cost` when `--cost` or any budget flag is active, and `source` otherwise (in compact mode, files exceeding `--top` auto-sort by `chars` descending so the biggest types surface first, while `--format json` and programmatic `Typeprobe.audit()` always keep deterministic `source` order). Under `--sort cost`, ties break by `chars` descending, `nodes` descending, then `name`.
 - **Inline size & depth metrics**: every compact symbol line shows printed chars and nesting depth — e.g. `[1 inst, 37 types | 1,356c, d3]` with `--cost`, or `[1,356c, d3]` without.
 - **Readability & `any-leak` always visible**: readability issues (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`) and `any-leak` print on every run (exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError` / `Data.Error` outer wrappers with strict validation). Passing `--readable`, `--no-any`, or `--max-*` turns each category into an independent exit-`1` gate.
-- **Compact grouped & capped violation walls**: in compact text mode, repeated issues collapse with `(×N)`, huge type excerpts cap at 140 chars, and output limits to 5 inline issues per symbol and 15 gate violations — keeping worst-case dumps (e.g., 548 issues / 1.35 MB) scannable in one screen while `--format json` stays lossless.
+- **Compact grouped & capped violation walls**: in compact text mode, repeated issues collapse with `(×N)`, huge type excerpts cap at 140 chars, and output limits to 5 inline issues per symbol and 15 gate violations — keeping noisy modules scannable in one screen while `--format json` stays lossless.
 - **Barrel re-exports & `export type` filtering**: auditing a barrel or `package.json` entrypoint (`typeprobe audit .`) follows `export { ... } from`, `export * from`, and `export * as Ns from` chains with cycle protection and deduplication. Re-exports written with `export type { Foo } from ...` filter out unexported value facets of merged value+type symbols (`const Foo` + `type Foo`).
 - **Conditional `package.json` `exports` (source-over-`dist/*.d.ts` dedup)**: passing a directory or `package.json` picks **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions (`source`, `bun`, `convex`, `development`, `import`, `default`) over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source file exists).
 - **`surface` vs `check` cost**: with `--cost`, a single shared TS6 worker runs across all audited files and each file header prints `surface: X inst, Y types` (combined exported signature cost) alongside `check: A inst, B types` (fresh-checker body diagnostics cost across all statements and initializers).
@@ -176,7 +176,7 @@ typeprobe api ./packages/my-lib
 | --- | --- | --- |
 | `-g, --grep <pattern>` | — | Filter export names (listing mode) or members (when symbol names are given) by case-insensitive regex or substring. |
 | `-n, --limit <N>` | `40` (`50` namespace) | Max exports returned in listing/namespace mode (`0` = all; applies to both compact and JSON). |
-| `--inherited` | `false` | Include inherited interface/class members (capped at `20` listing / `40` targeted; unlimited under `--full`). |
+| `--inherited` | `false` | Include inherited interface/class members (capped at `20` listing / `40` targeted / `200` under `--full`). |
 | `--full` | `false` | Disable signature, member, and overload truncation (use `--limit 0` to list all exports). |
 | `--max-chars <N>` | `360` listing / `4000` targeted | Cap printed signature length per export in compact mode (`0` = unlimited; JSON is never truncated). |
 | `-d, --docs` | `false` | Include JSDoc/TSDoc comments. |
@@ -269,7 +269,7 @@ typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 | Invocation | Output |
 | --- | --- |
 | `typeprobe guide` | Intent-driven 6-command cheat sheet, **Type-Craft & Stopping Rules**, and `typeprobe/testing` summary. |
-| `typeprobe guide --testing` | Copy-paste `bun:test` example, Portability Rule, and exact `typeprobe/testing` option & result shapes. |
+| `typeprobe guide --testing` | Copy-paste `bun:test` example, CLI-vs-library guidance, and exact `typeprobe/testing` option & result shapes. |
 | `typeprobe guide --agents-md` | 3-line drop-in `AGENTS.md` snippet for coding agents. |
 
 Put just those 3 lines into `AGENTS.md` so coding agents use `api`, `eval`, `audit`, and `diff` by default and call `typeprobe guide` on demand when they need exact flags:

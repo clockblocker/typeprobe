@@ -29,8 +29,12 @@ Type printing, hovers, symbol resolution, cursor completions, package API lookup
 - **`typescript/unstable/ast` & `typescript/unstable/ast/scanner`**: parses declarations, extracts `<TypeParams>` and `extends`/`implements` clauses for `api`, scans fuzzy symbol candidates while skipping comments and strings, and tokenizes printed types for `typeReadabilityIssues` and `sortUnionMembers` (splitting `>>`, `>>>`, and `>=` so nested generic depth balances accurately).
 - **`typescript/unstable/fs` (3-state Virtual FS Overlays)**: `API({ tsserverPath, cwd, fs })` supports in-memory file overlays where `readFile` returns a string (override), `null` (deleted), or `undefined` (fall through to disk). Three commands rely on this with zero disk writes:
   1. **`diff`**: overlays `git show <base-ref>:<file>` onto the same `tsconfig.json` without checking out files or modifying the working tree.
-  2. **`api`**: mounts a tiny virtual probe importing the target specifier so TS7 resolves `package.json` `exports`, `customConditions`, and `.d.ts` files identically to consumer code.
-  3. **`eval`**: mounts `<projectRoot>/__typeprobe_eval__.ts` and patches `tsconfig.json` `include`/`files` in memory so relative (`./src/...`) and workspace/npm imports resolve natively.
+  2. **`api`**: mounts an isolated single-file virtual probe and tsconfig for installed packages (inheriting `compilerOptions`, `paths`, `customConditions`, and `node_modules` without loading unrelated local `tsconfig.include` files), so TS7 resolves `package.json` `exports` and `.d.ts` files identically to consumer code.
+  3. **`eval`**: mounts `<projectRoot>/__typeprobe_eval__.ts` in **isolated single-file mode by default** (inheriting `-p tsconfig`'s `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without parsing unrelated `tsconfig.include` files; pass `--full-project` when a snippet depends on unimported project-local ambient `.d.ts` files or module augmentations).
+
+## Watchdog Timeouts (`--timeout`)
+
+Combinatorial conditional types and large distributed unions can stall TypeScript's checker for minutes. Every CLI command enforces a hard `--timeout <seconds>` watchdog (default `20s` for `eval`/`hover`/`api`, `60s` for `audit`/`diff`, `0` = unlimited) that hard-kills hung TS7 child processes and terminates TS6 cost `Worker`s, exiting cleanly with a structured `TimeoutError` and actionable hint.
 
 ## Compiler Binary Resolution Order
 
@@ -50,8 +54,8 @@ The resolved binary and source (`env`, `project`, `colocated`, `path`, `bundled`
 TypeScript 7 does not yet expose per-symbol instantiation counters over its async API. Rather than maintaining two compiler backends, `typeprobe` isolates instantiation counting in `src/core/cost-ts6.ts` on `"typescript6": "npm:typescript@^6.0.3"`:
 
 - **Zero startup cost when unused**: `await import("typescript6")` runs only when `--cost`, `--max-instantiations`, `--max-types`, `--max-total-instantiations`, `--max-check-instantiations`, `inferredTypeCost`, or cost checks in `expectType`/`expectTypes` are requested.
-- **TS7 locates targets first**: TS7 resolves each target's exact `(file, line, column)` coordinates. `cost-ts6.ts` then reuses an `mtime`/`size`-validated `ts6.Program` cache and measures counts at those coordinates.
-- **Clean sunset path**: once TS7 exposes native per-symbol instantiation counters, `src/core/cost-ts6.ts` and `src/core/ts6-libs.ts` can be removed without changing any public API.
+- **Shared scoped Bun `Worker` (`cost-ts6.ts` + `cost-ts6-worker.ts`)**: TS7 resolves each target's exact `(file, line, column)` coordinates first. When `--timeout` is active (all CLI commands by default), multi-file `audit --cost` and `hover --cost` reuse **one scoped Bun `Worker`** across every file in the run — keeping decompressed embedded libs and the `mtime`/`size`-validated `ts6.Program` cache warm while remaining cleanly terminable via `worker.terminate()` on timeout.
+- **Clean sunset path**: once TS7 exposes native per-symbol instantiation counters, `src/core/cost-ts6*.ts` and `src/core/ts6-libs.ts` can be removed without changing any public API.
 
 ### Why Both `surface` and `check` Cost Are Measured
 

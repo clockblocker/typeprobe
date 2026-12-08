@@ -68,7 +68,7 @@ const state: IssueState = "/*|*/";
 EOF
 ```
 
-In repos that already depend on `typeprobe`, you can also lock it inside `bun:test` with `inferredCompletions`:
+Inside a test suite using [`typeprobe/testing`](./testing.md), you can also lock completions directly with `inferredCompletions`:
 
 ```ts
 const suggestions = await inferredCompletions(fixture, {
@@ -119,7 +119,7 @@ export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
 
 **Design before codegen:** Before rewriting a schema generator, pipe two candidate wrappers into `typeprobe eval --cost --no-any` to compare their `surface` and `check` instantiations in seconds without touching the repo.
 
-**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. On an Effect v4 GraphQL schema module, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts in user schemas.
+**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In our blinded `better-gh` Effect v4 GraphQL benchmark, this pattern cut exported `surface` cost from `65,986` to `55` instantiations (`-99.92%`) while keeping strict field checking with zero casts (see [Benchmarks & Field Notes](./benchmarks.md#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring)).
 
 ### 5. Preserve Clean Generic Constraints & Pivot Fast on `TS2590` / Timeout
 
@@ -145,7 +145,7 @@ export declare function consume<L extends SubLanguage>(e: Entry<L>): Entry;
 EOF
 ```
 
-**Why it works:** When a generic parameter stays constrained to the real domain union without sentinel branches, TypeScript can relate `Entry<L>` to `Entry<Language>` lazily via constraint variance instead of distributing and cross-multiplying every branch. Treating `TS2590` or a `TimeoutError` as a signal to simplify prevents sunk-cost loops on doomed conditional encodings.
+**Why it works:** When a generic parameter stays constrained to the real domain union without sentinel branches, TypeScript can relate `Entry<L>` to `Entry<Language>` lazily via constraint variance instead of distributing and cross-multiplying every branch. Treating `TS2590` or a `TimeoutError` as a signal to simplify prevents sunk-cost loops on doomed conditional encodings (see [Field Notes](./benchmarks.md#2-chasing-0-instantiation-toy-eval-scores-with-sentinel-generics-ts2590-checker-hangs)).
 
 ### 6. Stopping Rules
 
@@ -165,10 +165,10 @@ EOF
 
 ### Bun Workspaces & Conditional `package.json` `exports`
 
-Workspace packages (`packages/*`, `battery/*`) often publish conditional entrypoints (`source`, `bun`, `convex`, `types`, `default`). Passing a package directory or `package.json` to `typeprobe audit` resolves **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source exists):
+Workspace packages (`packages/*`) often publish conditional entrypoints (`source`, `bun`, `convex`, `types`, `default`). Passing a package directory or `package.json` to `typeprobe audit` resolves **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source exists):
 
 ```bash
-typeprobe audit packages/battery/auth packages/battery/billing --readable --no-any --cost --max-total-instantiations 10000
+typeprobe audit packages/auth packages/billing --readable --no-any --cost --max-total-instantiations 10000
 ```
 
 ### `@effect/tsgo`-Patched TS7 Binaries

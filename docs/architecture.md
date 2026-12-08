@@ -1,6 +1,6 @@
 # Architecture & Compiler Model
 
-`typeprobe` v5 is a **TypeScript 7+-primary**, Effect v4 compiled CLI. One isolated, lazy-loaded TypeScript 6 module handles deterministic per-symbol and per-file instantiation counting when cost budgets are requested.
+`typeprobe` is a compiled CLI built on **TypeScript 7** and **Effect v4**. When cost budgets are requested, it lazy-loads an isolated TypeScript 6 checker to measure deterministic per-symbol and per-file instantiation counts.
 
 ```text
            ┌─────────────────────────────────────────┐

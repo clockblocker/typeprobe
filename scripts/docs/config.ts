@@ -9,9 +9,9 @@ export const PAGES: readonly PageDef[] = [
 		source: "docs/index.md",
 		navLabel: "Overview",
 		section: "Start Here",
-		title: "typeprobe v5 — TypeScript 7+ & Effect 4+ Type-Surface Testguard",
+		title: "typeprobe — Audit, diff, and test public TypeScript types",
 		description:
-			"TypeScript 7+ & Effect 4+ type-surface testguard CLI and async testing library — audit hover readability, instantiation budgets, PR type drift, and package APIs.",
+			"CLI and testing library for auditing TypeScript hover readability, completion locks, PR type drift, and instantiation budgets.",
 		isHome: true,
 	},
 	{

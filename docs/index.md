@@ -1,6 +1,6 @@
-# typeprobe v5
+# typeprobe
 
-A TypeScript 7+ and Effect 4+ type-surface testguard CLI and async testing library. Catch unreadable hovers, silent union widening, broken autocomplete, and runaway instantiation counts before they merge.
+Audit, diff, and test your public TypeScript types. Catch unreadable hovers, accidental `any` leaks, broken autocomplete, and runaway type instantiations before they merge.
 
 ## What `typeprobe` Guards (and What `tsc --noEmit` Misses)
 

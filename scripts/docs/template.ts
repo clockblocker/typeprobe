@@ -194,7 +194,7 @@ export function renderPage(input: RenderPageInput): string {
 				<footer class="footer">
 					<span class="footer-brand">
 						<img src="./typeprobe-logo.svg" alt="" width="18" height="18" />
-						<span>typeprobe v${escapeHtml(version)} &mdash; TS7 + Effect v4 type-surface testguard</span>
+						<span>typeprobe v${escapeHtml(version)} &mdash; Built on TS7 &amp; Effect v4</span>
 					</span>
 					<nav class="footer-links" aria-label="Footer">
 						<a href="./cli.html">CLI</a>

@@ -49,8 +49,19 @@ export interface FormatApiExportOptions {
 	readonly includeDocs: boolean;
 	readonly inherited: boolean;
 	readonly expandAllOverloads: boolean;
+	readonly memberGrep?: string;
 	readonly sourceFileCache: Map<string, SourceFile | undefined>;
 	readonly baseDir: string;
+}
+
+function makeGrepMatcher(pattern: string): (text: string) => boolean {
+	try {
+		const re = new RegExp(pattern, "i");
+		return (text) => re.test(text);
+	} catch {
+		const lower = pattern.toLowerCase();
+		return (text) => text.toLowerCase().includes(lower);
+	}
 }
 
 interface ResolvedDecl {
@@ -142,7 +153,11 @@ function formatAstInterfaceHeader(
 
 function formatOwnInterfaceMembers(
 	decls: readonly { readonly node: InterfaceDeclaration; readonly sf: SourceFile }[],
-	options: { readonly maxMembers: number; readonly expandAllOverloads: boolean },
+	options: {
+		readonly maxMembers: number;
+		readonly expandAllOverloads: boolean;
+		readonly memberGrep?: string;
+	},
 ): string {
 	// Group repeated method/call signatures so >3 overloads collapse cleanly
 	type Group =
@@ -221,6 +236,22 @@ function formatOwnInterfaceMembers(
 	}
 
 	if (rendered.length === 0) return "{}";
+	if (options.memberGrep) {
+		const matcher = makeGrepMatcher(options.memberGrep);
+		const total = rendered.length;
+		const filtered = rendered.filter((entry) => matcher(entry));
+		if (filtered.length === 0) {
+			return `{ /* 0/${total} members matching /${options.memberGrep}/ */ }`;
+		}
+		const capped =
+			options.maxMembers > 0 && filtered.length > options.maxMembers
+				? [
+						...filtered.slice(0, options.maxMembers),
+						`... ${filtered.length - options.maxMembers} more matching ...`,
+					]
+				: filtered;
+		return `{ ${capped.join("; ")}; /* ${filtered.length}/${total} members matching /${options.memberGrep}/ */ }`;
+	}
 	if (options.maxMembers > 0 && rendered.length > options.maxMembers) {
 		const head = rendered.slice(0, options.maxMembers);
 		head.push(`... ${rendered.length - options.maxMembers} more ...`);
@@ -280,7 +311,11 @@ async function formatAstClassHeader(
 
 function formatOwnClassMembers(
 	decl: { readonly node: ClassDeclaration; readonly sf: SourceFile },
-	options: { readonly maxMembers: number; readonly expandAllOverloads: boolean },
+	options: {
+		readonly maxMembers: number;
+		readonly expandAllOverloads: boolean;
+		readonly memberGrep?: string;
+	},
 ): string {
 	const { node, sf } = decl;
 	const methodGroups = new Map<string, string[]>();
@@ -373,6 +408,22 @@ function formatOwnClassMembers(
 	}
 
 	if (rendered.length === 0) return "";
+	if (options.memberGrep) {
+		const matcher = makeGrepMatcher(options.memberGrep);
+		const total = rendered.length;
+		const filtered = rendered.filter((entry) => matcher(entry));
+		if (filtered.length === 0) {
+			return ` { /* 0/${total} members matching /${options.memberGrep}/ */ }`;
+		}
+		const capped =
+			options.maxMembers > 0 && filtered.length > options.maxMembers
+				? [
+						...filtered.slice(0, options.maxMembers),
+						`... ${filtered.length - options.maxMembers} more matching ...`,
+					]
+				: filtered;
+		return ` { ${capped.join("; ")}; /* ${filtered.length}/${total} members matching /${options.memberGrep}/ */ }`;
+	}
 	if (options.maxMembers > 0 && rendered.length > options.maxMembers) {
 		const head = rendered.slice(0, options.maxMembers);
 		head.push(`... ${rendered.length - options.maxMembers} more ...`);
@@ -385,7 +436,11 @@ async function formatInheritedMembers(
 	project: Project,
 	declType: Type,
 	flags: number,
-	options: { readonly maxProps: number; readonly expandAllOverloads: boolean },
+	options: {
+		readonly maxProps: number;
+		readonly expandAllOverloads: boolean;
+		readonly memberGrep?: string;
+	},
 ): Promise<string> {
 	const { checker } = project;
 	const props = await checker.getPropertiesOfType(declType);
@@ -411,9 +466,16 @@ async function formatInheritedMembers(
 		}
 	}
 
-	const limit = options.maxProps > 0 ? Math.min(props.length, options.maxProps) : props.length;
+	const matcher = options.memberGrep ? makeGrepMatcher(options.memberGrep) : undefined;
+	const matchingProps = matcher
+		? props.filter((p) => matcher(p.name.replace(/^__@([^@]+)@\d+$/, "[$1]")))
+		: props;
+	const limit =
+		options.maxProps > 0
+			? Math.min(matchingProps.length, options.maxProps)
+			: matchingProps.length;
 	for (let i = 0; i < limit; i++) {
-		const prop = props[i]!;
+		const prop = matchingProps[i]!;
 		const propType = await checker.getTypeOfSymbol(prop);
 		const optional = (prop.flags & SymbolFlags.Optional) !== 0 ? "?" : "";
 		let readonlyPrefix = "";
@@ -448,8 +510,19 @@ async function formatInheritedMembers(
 		const propName = prop.name.replace(/^__@([^@]+)@\d+$/, "[$1]");
 		members.push(`${readonlyPrefix}${propName}${optional}: ${typeStr}`);
 	}
-	if (props.length > limit) {
-		members.push(`... ${props.length - limit} more ...`);
+	if (matcher) {
+		const total = props.length;
+		const filtered = members.filter((entry) => matcher(entry));
+		if (filtered.length === 0) {
+			return `{ /* 0/${total} members matching /${options.memberGrep}/ */ }`;
+		}
+		if (matchingProps.length > limit) {
+			filtered.push(`... ${matchingProps.length - limit} more matching ...`);
+		}
+		return `{ ${filtered.join("; ")}; /* ${matchingProps.length}/${total} members matching /${options.memberGrep}/ */ }`;
+	}
+	if (matchingProps.length > limit) {
+		members.push(`... ${matchingProps.length - limit} more ...`);
 	}
 	return members.length === 0 ? "{}" : `{ ${members.join("; ")} }`;
 }
@@ -561,25 +634,28 @@ export async function formatApiExport(
 	// 2. Interface facet (exact AST <TypeParams> + extends + own members by default)
 	let interfaceSignature: string | undefined;
 	if (hasInterface) {
-		const maxMembers = options.full ? 0 : 16;
+		const maxMembers = options.full || options.memberGrep ? 0 : 16;
 		if (ifaceDecls.length > 0) {
 			const header = formatAstInterfaceHeader(shortName, ifaceDecls);
 			if (options.inherited) {
 				const declType = await checker.getDeclaredTypeOfSymbol(resolved);
 				const body = !declType.isErrorType()
 					? await formatInheritedMembers(project, declType, flags, {
-							maxProps: options.full ? 200 : 20,
+							maxProps: options.full || options.memberGrep ? 200 : 20,
 							expandAllOverloads: options.expandAllOverloads,
+							memberGrep: options.memberGrep,
 						})
 					: formatOwnInterfaceMembers(ifaceDecls, {
 							maxMembers,
 							expandAllOverloads: options.expandAllOverloads,
+							memberGrep: options.memberGrep,
 						});
 				interfaceSignature = `${header} ${body}`;
 			} else {
 				const body = formatOwnInterfaceMembers(ifaceDecls, {
 					maxMembers,
 					expandAllOverloads: options.expandAllOverloads,
+					memberGrep: options.memberGrep,
 				});
 				interfaceSignature = `${header} ${body}`;
 			}
@@ -587,8 +663,9 @@ export async function formatApiExport(
 			const declType = await checker.getDeclaredTypeOfSymbol(resolved);
 			if (!declType.isErrorType()) {
 				const body = await formatInheritedMembers(project, declType, flags, {
-					maxProps: options.full ? 200 : 16,
+					maxProps: options.full || options.memberGrep ? 200 : 16,
 					expandAllOverloads: options.expandAllOverloads,
+					memberGrep: options.memberGrep,
 				});
 				interfaceSignature = `interface ${shortName} ${body}`;
 			}
@@ -609,14 +686,16 @@ export async function formatApiExport(
 			);
 			if (options.inherited && declType && !declType.isErrorType()) {
 				const body = await formatInheritedMembers(project, declType, flags, {
-					maxProps: options.full ? 200 : 20,
+					maxProps: options.full || options.memberGrep ? 200 : 20,
 					expandAllOverloads: options.expandAllOverloads,
+					memberGrep: options.memberGrep,
 				});
 				classSignature = `${header} ${body}`;
 			} else {
 				const body = formatOwnClassMembers(classDecl, {
-					maxMembers: options.full ? 0 : 16,
+					maxMembers: options.full || options.memberGrep ? 0 : 16,
 					expandAllOverloads: options.expandAllOverloads,
+					memberGrep: options.memberGrep,
 				});
 				classSignature = `${header}${body}`;
 			}
@@ -682,16 +761,22 @@ export async function formatApiExport(
 	if (hasModuleFlag) {
 		const nsExports = await checker.getExportsOfModule(resolved);
 		if (nsExports.length > 0) {
-			const sorted = [...nsExports].sort((a, b) => a.name.localeCompare(b.name));
-			namespaceMembers = sorted.map((e) => e.name);
-			const previewCount = options.full ? sorted.length : 10;
-			const previewItems = sorted.slice(0, previewCount).map((e) => {
+			const allSorted = [...nsExports].sort((a, b) => a.name.localeCompare(b.name));
+			const filtered = options.memberGrep
+				? allSorted.filter((e) => makeGrepMatcher(options.memberGrep!)(e.name))
+				: allSorted;
+			namespaceMembers = filtered.map((e) => e.name);
+			const previewCount = options.full || options.memberGrep ? filtered.length : 10;
+			const previewItems = filtered.slice(0, previewCount).map((e) => {
 				const k = shortExportKind(e.flags);
 				return k ? `${k} ${e.name}` : e.name;
 			});
 			const more =
-				sorted.length > previewCount ? `, … +${sorted.length - previewCount} more` : "";
-			namespaceSummary = `namespace ${shortName} { ${previewItems.join(", ")}${more} } (${sorted.length} exports — drill via ${displayName}.<member>)`;
+				filtered.length > previewCount ? `, … +${filtered.length - previewCount} more` : "";
+			const countLabel = options.memberGrep
+				? `${filtered.length}/${allSorted.length} exports matching /${options.memberGrep}/ — drill via ${displayName}.<member>`
+				: `${allSorted.length} exports — drill via ${displayName}.<member>`;
+			namespaceSummary = `namespace ${shortName} { ${previewItems.join(", ")}${more} } (${countLabel})`;
 		}
 	}
 

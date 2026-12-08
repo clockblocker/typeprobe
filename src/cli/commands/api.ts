@@ -22,7 +22,9 @@ export const apiCommand = Command.make(
 		grep: Flag.String("grep").pipe(
 			Flag.withAlias("g"),
 			Flag.optional,
-			Flag.withDescription("Filter export names by case-insensitive regex or substring."),
+			Flag.withDescription(
+				"Filter export names (listing mode) or symbol members (when symbol name(s) are given) by case-insensitive regex or substring.",
+			),
 		),
 		limit: Flag.Int("limit").pipe(
 			Flag.withAlias("n"),

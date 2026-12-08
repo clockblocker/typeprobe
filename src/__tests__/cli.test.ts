@@ -213,6 +213,20 @@ describe("typeprobe v5 Effect CLI", () => {
 		const missRes = runCli(["api", path.join(repoRoot, "src", "testing", "index.ts")]);
 		expect(missRes.exitCode).toBe(1);
 		expect(missRes.stderr).toContain("Did you mean: ./testing -> ./src/testing.ts");
+
+		// Member --grep on a targeted large interface (e.g. TS7 Checker) filters members instead of filtering out the symbol
+		const checkerGrep = runCli([
+			"api",
+			"typescript/unstable/async",
+			"Checker",
+			"--grep",
+			"ExportsOfModule|AliasedSymbol",
+		]);
+		expect(checkerGrep.exitCode).toBe(0);
+		expect(checkerGrep.stdout).toContain("class Checker");
+		expect(checkerGrep.stdout).toContain("getExportsOfModule");
+		expect(checkerGrep.stdout).toContain("getAliasedSymbol");
+		expect(checkerGrep.stdout).toContain("members matching /ExportsOfModule|AliasedSymbol/");
 	}, 15_000);
 
 	test("eval checks snippets with package & relative imports, stdin, diagnostics, --readable, and --cost", () => {
@@ -255,6 +269,13 @@ describe("typeprobe v5 Effect CLI", () => {
 		});
 		expect(unreadable.exitCode).toBe(1);
 		expect(unreadable.stdout).toContain("object-intersection");
+
+		// --no-any gate failure -> exits 1 on `any` leak
+		const anyLeak = runCli(["eval", "--no-any", "--stdin"], {
+			stdin: "export const leaky = (x: any): any => x;\n",
+		});
+		expect(anyLeak.exitCode).toBe(1);
+		expect(anyLeak.stdout).toContain("any-leak");
 	}, 15_000);
 
 	test("eval --cost reports low surface cost and high check cost for hidden expensive initializer", () => {
@@ -404,9 +425,18 @@ describe("typeprobe v5 Effect CLI", () => {
 				'export type NsMode = "fast" | "safe";\n',
 			);
 			fs.writeFileSync(
+				path.join(tmpDir, "src", "dual.ts"),
+				[
+					"export const Dual = { value: 1 } as const;",
+					"export interface Dual { readonly value: number; }",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
 				path.join(tmpDir, "src", "index.ts"),
 				[
 					'export { Tiny, MuchLargerTypeName } from "./leaf.ts";',
+					'export type { Dual } from "./dual.ts";',
 					'export * from "./cycle.ts";',
 					'export * as Modes from "./ns.ts";',
 					"",
@@ -443,6 +473,10 @@ describe("typeprobe v5 Effect CLI", () => {
 			expect(names).toContain("MuchLargerTypeName");
 			expect(names).toContain("cycValue");
 			expect(names).toContain("Modes.NsMode");
+			// `export type { Dual }` audits ONLY the interface side, not the unexported `const Dual` value
+			const dualSyms = syms.filter((s) => s.name === "Dual");
+			expect(dualSyms).toHaveLength(1);
+			expect((dualSyms[0] as { kind?: string }).kind).toBe("interface");
 			// On 0-inst ties under --sort cost, larger chars sorts before smaller chars!
 			const largeIdx = names.indexOf("MuchLargerTypeName");
 			const tinyIdx = names.indexOf("Tiny");

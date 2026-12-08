@@ -139,6 +139,9 @@ typeprobe api effect/Schema --grep Struct -p tsconfig.json
 # Multi-symbol + dotted member drill-down in ONE session
 typeprobe api effect/Schema Codec Decoder Opaque Struct Struct.Fields -p tsconfig.json
 
+# Filter members inside a large targeted interface/class/namespace
+typeprobe api typescript/unstable/async Checker --grep "Export|Alias" -p tsconfig.json
+
 # Expand >3-overload methods only when explicitly requested
 typeprobe api effect/Schema Codec.pipe --full -p tsconfig.json
 
@@ -158,7 +161,7 @@ typeprobe api ./packages/my-lib
 
 | Flag | Alias | Default | Description |
 | --- | --- | --- | --- |
-| `--grep <pattern>` | `-g` | — | Filter export names by case-insensitive regex or substring. |
+| `--grep <pattern>` | `-g` | — | Filter export names (listing mode) or symbol members (when symbol name(s) are given) by case-insensitive regex or substring. |
 | `--limit <N>` | `-n` | `40` | Max exports printed in listing mode (`0` = all). |
 | `--inherited` | — | `false` | Include inherited interface/class members. |
 | `--full` | — | `false` | Disable listing truncation; expand all overloads on dotted member drill-down. |
@@ -206,7 +209,7 @@ EOF
 ### Behavior & Flags
 
 - Prints any TypeScript diagnostics in the snippet first (exits `1` on errors), followed by inferred types of all `export`ed declarations (or all top-level declarations if none are exported).
-- Supports `--cost` (showing both `surface` and `check` body instantiations), `--readable` (exits `1` on readability issues), `--full`, `--sort-unions`, `--max-chars <N>`, plus `--completions`, `--cursor <line>:<col>`, `--contains <names>`, and `--limit <N>`.
+- Supports `--cost` (showing both `surface` and `check` body instantiations), `--readable` (exits `1` on readability issues), `--no-any` (exits `1` on `any` leaks), `--full`, `--sort-unions`, `--max-chars <N>`, plus `--completions`, `--cursor <line>:<col>`, `--contains <names>`, and `--limit <N>`.
 
 ---
 

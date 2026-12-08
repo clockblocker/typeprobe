@@ -70,6 +70,27 @@ describe("typeReadabilityIssues", () => {
 			),
 		).toEqual([]);
 
+		// Effect Data.Error<{ ... }> (YieldableError & Readonly<...> without _tag) is also exempt
+		expect(
+			typeReadabilityIssues(
+				"class PlainDataError extends YieldableError & Readonly<{ readonly msg: string; }>",
+			),
+		).toEqual([]);
+
+		// Extra object intersection tacked onto a TaggedError heritage is STILL caught
+		const extraIntersection = typeReadabilityIssues(
+			'class ExtraError extends YieldableError & { readonly _tag: "ExtraError"; } & Readonly<{ readonly x: number; }> & { readonly extra: string; }',
+		);
+		expect(extraIntersection.some((i) => i.rule === "object-intersection")).toBe(true);
+
+		// Nested Readonly<User> inside a Data.TaggedError payload is STILL caught
+		const nestedReadonly = typeReadabilityIssues(
+			'class NestedRoError extends YieldableError & { readonly _tag: "NestedRoError"; } & Readonly<{ readonly user: Readonly<User>; }>',
+		);
+		expect(nestedReadonly).toHaveLength(1);
+		expect(nestedReadonly[0]!.rule).toBe("utility-type");
+		expect(nestedReadonly[0]!.text).toBe("Readonly<User>");
+
 		// Nested unresolved utility type inside a Data.TaggedError field is STILL caught
 		const nestedUtility = typeReadabilityIssues(
 			'class BadError extends YieldableError & { readonly _tag: "BadError"; } & Readonly<{ readonly user: Omit<User, "id">; }>',

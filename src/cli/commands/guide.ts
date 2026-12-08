@@ -6,7 +6,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 ## When to Use Which Command
 1. **Audit exported types & CI budgets** (files, dirs, \`package.json\` exports, globs — follows barrel re-exports with dedup, defaults to \`--top 30\`, issues first, shows inline \`[... | Xc, dN]\` size/depth):
    \`typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantiations 10000\`
-   - \`--readable\` flags: unresolved \`Omit/Pick/Partial/Readonly/...\`, object \`&\`, \`...\` truncation (\`--no-any\` for \`any\` leaks; exempts \`string & {}\`, \`Readonly<Record<K, V>>\`, Effect \`Data.TaggedError\`).
+   - \`--readable\` flags: unresolved \`Omit/Pick/Partial/Readonly/...\`, object \`&\`, \`...\` truncation (\`--no-any\` for \`any\` leaks; exempts \`string & {}\`, \`Readonly<Record<K, V>>\`, Effect \`Data.TaggedError\` / \`Data.Error\`).
    - Also: \`--sort cost|chars|name|source\` (\`cost\` tie-breaks by \`chars\` desc → \`nodes\` desc → \`name\`), \`--top 0\`, \`--max-type-chars N\`, \`--max-check-instantiations N\`, \`--allow "..."\`, \`--all\`; \`--cost\` shows both \`surface\` export cost and \`check\` body cost.
 2. **Catch PR / refactor type drift** (in-memory TS7 virtual FS overlay, zero repo mutations):
    \`typeprobe diff HEAD --fail-on-regressions\`
@@ -15,8 +15,8 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
    \`typeprobe hover src/fixture.ts:12:33 --completions --contains OPEN,CLOSED\` (also \`--cursor end|start|N\`, \`--limit N\`)
 4. **Explore installed packages or local modules** (no grepping huge \`.d.ts\` files; own members by default):
    \`typeprobe api effect/Schema Codec Decoder Struct Struct.Fields -p tsconfig.json\`
-   (also: \`--grep <re>\`, \`--inherited\`, \`Codec.pipe --full\`, \`typeprobe api ./packages/pkg\`)
-5. **Type-check, inspect, or test cursor completions on a snippet inside the project's real \`tsconfig.json\` & \`node_modules\`**:
+   (also: \`--grep <re>\` filters listings OR members on targeted symbols like \`api typescript/unstable/async Checker --grep "Export|Alias"\`, \`--inherited\`, \`Codec.pipe --full\`, \`typeprobe api ./packages/pkg\`)
+5. **Type-check, inspect, or test cursor completions on a snippet inside the project's real \`tsconfig.json\` & \`node_modules\`** (supports \`--readable\`, \`--no-any\`, \`--cost\`):
    - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval -p tsconfig.json\`
    - Bash: \`typeprobe eval -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
    - Open-union autocomplete check (zero fixture files): \`typeprobe eval --completions --contains OPEN,CLOSED <<< 'type S = "OPEN" | "CLOSED" | (string & {}); const s: S = "/*|*/";'\`

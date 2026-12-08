@@ -17,6 +17,7 @@ import {
 	isInterfaceDeclaration,
 	isMethodDeclaration,
 	isMethodSignatureDeclaration,
+	isNamedExports,
 	isPropertyAccessExpression,
 	isTypeAliasDeclaration,
 } from "typescript/unstable/ast/is";
@@ -137,6 +138,7 @@ export interface EvalOptions {
 	readonly cwd?: string;
 	readonly full?: boolean;
 	readonly readable?: boolean;
+	readonly noAny?: boolean;
 	readonly includeCost?: boolean;
 	readonly sortUnions?: boolean;
 }
@@ -1137,6 +1139,26 @@ export function makeTypeprobeService(): {
 				if (followReExports && sourceFile.statements.some(isExportDeclaration)) {
 					const modSym = await project.checker.getSymbolAtLocation(sourceFile);
 					if (modSym) {
+						// Track names that are exclusively re-exported as `export type { ... }` / `export { type ... }`
+						const typeOnlyCandidates = new Set<string>();
+						const valueReExports = new Set<string>();
+						for (const stmt of sourceFile.statements) {
+							if (!isExportDeclaration(stmt)) continue;
+							const clause = stmt.exportClause;
+							if (!clause || !isNamedExports(clause)) continue;
+							for (const spec of clause.elements) {
+								const expName = nodeNameText(spec.name);
+								if (!expName) continue;
+								if (stmt.isTypeOnly || spec.isTypeOnly) {
+									typeOnlyCandidates.add(expName);
+								} else {
+									valueReExports.add(expName);
+								}
+							}
+						}
+						const typeOnlyExportNames = new Set<string>(
+							[...typeOnlyCandidates].filter((name) => !valueReExports.has(name)),
+						);
 						const visitedModules = new Set<string>([fileKey]);
 
 						const auditModuleReExports = async (
@@ -1177,7 +1199,15 @@ export function makeTypeprobeService(): {
 								const firstHandle = declHandles[0]!;
 								const firstNode = await firstHandle.resolve();
 								if (firstNode?.kind === SyntaxKind.SourceFile) {
-									const nsFile = path.resolve(firstHandle.path);
+									let nsFile = path.resolve(firstHandle.path);
+									try {
+										nsFile =
+											typeof fs.realpathSync.native === "function"
+												? fs.realpathSync.native(nsFile)
+												: fs.realpathSync(nsFile);
+									} catch {
+										// Keep resolved handle path if virtual or inaccessible
+									}
 									const nsKey = normPathKey(nsFile);
 									if (
 										isNodeModulesPath(nsFile) ||
@@ -1194,6 +1224,9 @@ export function makeTypeprobeService(): {
 									);
 									continue;
 								}
+
+								const isTypeOnlyExport =
+									skipLocalNames && typeOnlyExportNames.has(expSym.name);
 
 								// Collect unique declaration kinds (preserving merged value+type symbols while deduping overloads)
 								const seenKindsForSym = new Set<string>();
@@ -1220,6 +1253,15 @@ export function makeTypeprobeService(): {
 									if (!declNode || !declSf) continue;
 
 									const kind = getSymbolKind(declNode);
+									if (
+										isTypeOnlyExport &&
+										(kind === "const" ||
+											kind === "let" ||
+											kind === "var" ||
+											kind === "function")
+									) {
+										continue;
+									}
 									if (seenKindsForSym.has(kind)) continue;
 									seenKindsForSym.add(kind);
 
@@ -2008,10 +2050,12 @@ export function makeTypeprobeService(): {
 				readonly drilled: boolean;
 			}> = [];
 
+			let expandedPureNamespace = false;
 			if (requestedSymbols.length > 0) {
 				for (const req of requestedSymbols) {
 					const res = await resolveDrillTarget(project, allExports, req, specifierOrFile);
 					if (res.kind === "namespace") {
+						expandedPureNamespace = true;
 						effectiveSpecifier = res.scopeName;
 						totalExports = res.exports.length;
 						for (const s of [...res.exports].sort((a, b) =>
@@ -2033,8 +2077,11 @@ export function makeTypeprobeService(): {
 				}
 			}
 
+			const isTargeted = requestedSymbols.length > 0;
+			const filterMembers = Boolean(options.grep && isTargeted && !expandedPureNamespace);
+
 			let selected = targets;
-			if (options.grep) {
+			if (options.grep && !filterMembers) {
 				let matcher: (name: string) => boolean;
 				try {
 					const re = new RegExp(options.grep, "i");
@@ -2049,7 +2096,6 @@ export function makeTypeprobeService(): {
 			const matchedExports = selected.length;
 			const limit = options.limit ?? (requestedSymbols.length > 0 ? 50 : 40);
 			const sliced = limit > 0 ? selected.slice(0, limit) : selected;
-			const isTargeted = requestedSymbols.length > 0;
 
 			const formatted: ApiExport[] = [];
 			for (const item of sliced) {
@@ -2061,6 +2107,7 @@ export function makeTypeprobeService(): {
 						inherited: options.inherited ?? false,
 						// Only expand >3 overloads when explicitly drilled (e.g. `Codec.pipe --full`)
 						expandAllOverloads: Boolean(options.full && item.drilled),
+						...(filterMembers ? { memberGrep: options.grep } : {}),
 						sourceFileCache,
 						baseDir,
 					}),
@@ -2256,7 +2303,9 @@ export function makeTypeprobeService(): {
 							expandInterfaces: true,
 						},
 					);
-					const issues = typeReadabilityIssues(hover.signature, {});
+					const issues = typeReadabilityIssues(hover.signature, {
+						noAny: options.noAny,
+					});
 					const metrics = computeTypeMetrics(hover.signature, hover.unionMembers);
 					symbols.push({
 						name: decl.name,
@@ -2293,6 +2342,8 @@ export function makeTypeprobeService(): {
 
 				const readabilityFailed =
 					Boolean(options.readable) && symbols.some((s) => s.issues.length > 0);
+				const anyFailed =
+					Boolean(options.noAny) && symbols.some((s) => hasAnyLeak(s.signature));
 
 				return {
 					compiler,
@@ -2302,7 +2353,7 @@ export function makeTypeprobeService(): {
 					symbols,
 					...(surfaceCost ? { surfaceCost } : {}),
 					...(checkCost ? { checkCost } : {}),
-					passed: errorCount === 0 && !readabilityFailed,
+					passed: errorCount === 0 && !readabilityFailed && !anyFailed,
 				};
 			});
 		} finally {

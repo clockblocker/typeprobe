@@ -63,6 +63,10 @@ export const evalCommand = Command.make(
 				"Gate: fail exit 1 if any inferred snippet type has readability issues.",
 			),
 		),
+		noAny: Flag.Boolean("no-any").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription("Gate: fail exit 1 if any inferred snippet type leaks `any`."),
+		),
 		cost: Flag.Boolean("cost").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
@@ -181,6 +185,7 @@ export const evalCommand = Command.make(
 				project: shared.project,
 				full: config.full || true,
 				readable: config.readable,
+				noAny: config.noAny,
 				includeCost: config.cost,
 				sortUnions: config.sortUnions,
 			});

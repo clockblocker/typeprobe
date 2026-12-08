@@ -462,10 +462,23 @@ function isEffectTaggedErrorIntersection(
 	tokens: readonly Token[],
 	parts: ReadonlyArray<readonly [number, number]>,
 ): boolean {
+	if (parts.length < 2) return false;
+	let yieldableCount = 0;
+	let tagCount = 0;
+	let readonlyCount = 0;
+	for (const [pS, pE] of parts) {
+		if (isYieldableErrorPart(tokens, pS, pE)) {
+			yieldableCount++;
+		} else if (isTagLiteralObjectPart(tokens, pS, pE)) {
+			tagCount++;
+		} else if (readonlyPartStartOffset(tokens, pS, pE) !== undefined) {
+			readonlyCount++;
+		} else {
+			return false;
+		}
+	}
 	return (
-		parts.length >= 2 &&
-		parts.some(([pS, pE]) => isYieldableErrorPart(tokens, pS, pE)) &&
-		parts.some(([pS, pE]) => isTagLiteralObjectPart(tokens, pS, pE))
+		yieldableCount === 1 && tagCount <= 1 && readonlyCount <= 1 && tagCount + readonlyCount >= 1
 	);
 }
 

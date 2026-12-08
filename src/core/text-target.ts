@@ -1,14 +1,10 @@
-import { TypeprobeError } from "../errors.js";
-import { splitLines, stripBom } from "./lines.js";
+import { InvalidPositionError, SymbolNotFoundError } from "../errors.ts";
+import { splitLines, stripBom } from "./lines.ts";
 
-/** A token addressed by text on a line instead of by column. */
 export interface TextTarget {
-	/** 1-based line number */
-	line: number;
-	/** Text to find on the line; whole-identifier matches are preferred */
-	text: string;
-	/** 1-based match index on the line (default 1) */
-	occurrence?: number;
+	readonly line: number;
+	readonly text: string;
+	readonly occurrence?: number;
 }
 
 const MAX_LINE_PREVIEW = 160;
@@ -17,33 +13,20 @@ const IDENTIFIER_CHAR = /[\p{ID_Continue}$\u200C\u200D]/u;
 
 /**
  * Resolve a text target to the 1-based column where the Nth match of `text`
- * on `line` starts. Lines and columns follow TypeScript: CR, LF, CRLF,
- * U+2028, and U+2029 end lines, and a leading BOM is ignored.
- *
- * Matches are counted left to right without overlap. When `text` starts or
- * ends with an identifier character, only matches not glued to another
- * identifier character on that side count, so "user" skips the start of
- * "users". If the line has no such match, plain substring matches are used.
- *
- * @throws TypeprobeError INVALID_ARGUMENT when the line is outside the file,
- * SYMBOL_NOT_FOUND when the text (or that occurrence) is not on the line.
- * Suggestions quote the actual line so callers can correct the request.
+ * on `line` starts. Whole-identifier matches are preferred when present.
  */
-export function resolveTextColumn(
-	sourceText: string,
-	target: TextTarget,
-	file = "file",
-): number {
+export function resolveTextColumn(sourceText: string, target: TextTarget, file = "file"): number {
 	const { line, text } = target;
 	const occurrence = target.occurrence ?? 1;
 	const lines = splitLines(stripBom(sourceText));
 	const lineText = lines[line - 1];
 	if (lineText === undefined) {
-		throw new TypeprobeError(
-			"INVALID_ARGUMENT",
-			`Line ${line} is outside ${file}, which has ${lines.length} lines`,
-			`Use a line between 1 and ${lines.length}.`,
-		);
+		throw new InvalidPositionError({
+			file,
+			line,
+			message: `Line ${line} is outside ${file}, which has ${lines.length} lines.`,
+			hint: `Use a line between 1 and ${lines.length}.`,
+		});
 	}
 
 	const matches = matchColumns(lineText, text);
@@ -53,29 +36,29 @@ export function resolveTextColumn(
 	const quoted = JSON.stringify(text);
 	const message =
 		matches.length === 0
-			? `Text ${quoted} not found on line ${line} of ${file}`
-			: `Occurrence ${occurrence} of ${quoted} not found on line ${line} of ${file}; the line has ${matches.length}`;
-	let suggestion = `Line ${line} reads: ${JSON.stringify(preview(lineText))}. Copy text exactly from it`;
-	suggestion +=
+			? `Text ${quoted} not found on line ${line} of ${file}.`
+			: `Occurrence ${occurrence} of ${quoted} not found on line ${line} of ${file}; the line has ${matches.length}.`;
+	let hint = `Line ${line} reads: ${JSON.stringify(preview(lineText))}. Copy text exactly from it`;
+	hint +=
 		matches.length > 0
 			? `, or use occurrence 1-${matches.length}.`
-			: ", or give a column instead.";
+			: ", or pass a 1-based column instead.";
 	const otherLines = linesContaining(lines, text, line - 1);
 	if (otherLines.length > 0) {
-		suggestion += ` ${quoted} appears on line${otherLines.length > 1 ? "s" : ""} ${otherLines.join(", ")}.`;
+		hint += ` ${quoted} appears on line${otherLines.length > 1 ? "s" : ""} ${otherLines.join(", ")}.`;
 	}
-	throw new TypeprobeError("SYMBOL_NOT_FOUND", message, suggestion);
+	throw new SymbolNotFoundError({
+		file,
+		query: text,
+		line,
+		message,
+		hint,
+	});
 }
 
-/**
- * 1-based start columns of `text` on the line: whole-identifier matches when
- * there are any, otherwise every substring match.
- */
 function matchColumns(lineText: string, text: string): number[] {
 	const all = substringColumns(lineText, text);
-	const whole = all.filter((column) =>
-		isWholeMatch(lineText, text, column - 1),
-	);
+	const whole = all.filter((column) => isWholeMatch(lineText, text, column - 1));
 	return whole.length > 0 ? whole : all;
 }
 
@@ -90,29 +73,15 @@ function substringColumns(lineText: string, text: string): number[] {
 	return columns;
 }
 
-/**
- * True unless the match continues an identifier: an identifier character at
- * an edge of `text` must not touch another one just outside the match.
- */
 function isWholeMatch(lineText: string, text: string, index: number): boolean {
 	const before = charBefore(lineText, index);
 	const after = charAt(lineText, index + text.length);
-	if (isIdentifierChar(charAt(text, 0)) && isIdentifierChar(before))
-		return false;
-	if (
-		isIdentifierChar(charBefore(text, text.length)) &&
-		isIdentifierChar(after)
-	)
-		return false;
+	if (isIdentifierChar(charAt(text, 0)) && isIdentifierChar(before)) return false;
+	if (isIdentifierChar(charBefore(text, text.length)) && isIdentifierChar(after)) return false;
 	return true;
 }
 
-/** Lines other than `skip` with a match, preferring whole-identifier ones. */
-function linesContaining(
-	lines: string[],
-	text: string,
-	skip: number,
-): number[] {
+function linesContaining(lines: readonly string[], text: string, skip: number): number[] {
 	const whole: number[] = [];
 	const partial: number[] = [];
 	for (let index = 0; index < lines.length; index++) {
@@ -121,9 +90,11 @@ function linesContaining(
 		const lineText = lines[index] ?? "";
 		const columns = substringColumns(lineText, text);
 		if (columns.length === 0) continue;
-		if (columns.some((column) => isWholeMatch(lineText, text, column - 1)))
+		if (columns.some((column) => isWholeMatch(lineText, text, column - 1))) {
 			whole.push(index + 1);
-		else if (partial.length < MAX_OTHER_LINES) partial.push(index + 1);
+		} else if (partial.length < MAX_OTHER_LINES) {
+			partial.push(index + 1);
+		}
 	}
 	return whole.length > 0 ? whole : partial;
 }

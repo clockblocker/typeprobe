@@ -1,23 +1,28 @@
 {
 	"compilerOptions": {
-		"target": "ES2022",
+		"target": "ES2024",
 		"module": "ESNext",
-		"moduleResolution": "bundler",
+		"moduleResolution": "Bundler",
+		"lib": ["ES2024"],
+		"types": ["bun-types"],
 		"strict": true,
-		"esModuleInterop": true,
+		"exactOptionalPropertyTypes": false,
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
 		"skipLibCheck": true,
-		"declaration": true,
-		"declarationMap": true,
-		"outDir": "./dist",
-		"rootDir": "./src",
-		"lib": ["ES2022"],
-		"types": ["bun-types"]
+		"noEmit": true,
+		"allowImportingTsExtensions": true,
+		"resolveJsonModule": true,
+		"isolatedModules": true,
+		"verbatimModuleSyntax": true
 	},
-	"include": ["src/**/*"],
+	"include": ["src/**/*.ts"],
 	"exclude": [
 		"node_modules",
 		"dist",
 		"src/__tests__/fixtures/diagnostics",
-		"src/__tests__/fixtures/custom-project"
+		"src/__tests__/fixtures/custom-project",
+		"src/__tests__/fixtures/expect-type",
+		"src/__tests__/fixtures/testing"
 	]
 }

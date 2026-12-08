@@ -8,60 +8,41 @@
 	"files": {
 		"includes": [
 			"src/**",
+			"!src/__tests__/fixtures",
 			"scripts/**",
-			"shim/**",
-			"*.ts",
 			"package.json",
-			"server.json",
 			"biome.json",
-			"tsconfig.json",
-			".claude-plugin/*.json",
-			"plugin/**/*.json",
-			"mcpb/*.json"
+			"tsconfig.json"
 		]
 	},
 	"assist": {
 		"actions": {
 			"source": {
 				"organizeImports": "on",
-				"useSortedAttributes": "on",
-				"useSortedKeys": "off",
-				"useSortedProperties": "on"
+				"useSortedKeys": "off"
 			}
 		},
 		"enabled": true
 	},
 	"formatter": {
-		"attributePosition": "auto",
 		"enabled": true,
-		"includes": [
-			"**/src/**/*.ts",
-			"**/test/**/*.ts",
-			"**/scripts/**/*.mjs",
-			"**/shim/**/*.js",
-			"**/shim/**/*.cjs",
-			"**/shim/**/*.ts",
-			"**/shim/**/*.cts",
-			"./**/*.json"
-		],
+		"includes": ["**/src/**/*.ts", "./*.json"],
 		"indentStyle": "tab",
 		"indentWidth": 4,
 		"lineEnding": "lf",
-		"lineWidth": 80
+		"lineWidth": 100
 	},
 	"linter": {
 		"enabled": true,
-		"includes": ["**/src/**/*.ts", "**/scripts/**/*.mjs"],
+		"includes": ["**/src/**/*.ts"],
 		"rules": {
 			"correctness": {
 				"noUndeclaredDependencies": "off",
-				"useHookAtTopLevel": "off",
 				"useImportExtensions": "off"
 			},
 			"performance": {
 				"useTopLevelRegex": "off"
 			},
-			"preset": "recommended",
 			"style": {
 				"noNonNullAssertion": "off",
 				"noInferrableTypes": "error",
@@ -73,7 +54,6 @@
 				"useEnumInitializers": "error",
 				"useNamingConvention": "off",
 				"useNumberNamespace": "error",
-				"useSelfClosingElements": "error",
 				"useSingleVarDeclarator": "error"
 			}
 		}

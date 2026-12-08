@@ -1,8 +1,0 @@
-{
-	"mcpServers": {
-		"typeprobe": {
-			"command": "npx",
-			"args": ["-y", "typeprobe", "mcp"]
-		}
-	}
-}

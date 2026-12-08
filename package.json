@@ -1,94 +1,9 @@
 {
 	"name": "typeprobe",
-	"version": "4.0.0",
-	"mcpName": "io.github.clockblocker/typeprobe",
-	"description": "TypeScript inferred types, completions and type errors for AI coding agents and type tests: an MCP server, a CLI, and snapshot-test helpers",
-	"type": "module",
-	"main": "./dist/index.cjs",
-	"module": "./dist/index.js",
-	"types": "./dist/index.d.ts",
-	"exports": {
-		".": {
-			"import": {
-				"types": "./dist/index.d.ts",
-				"default": "./dist/index.js"
-			},
-			"require": {
-				"types": "./dist/index.d.cts",
-				"default": "./dist/index.cjs"
-			}
-		},
-		"./vitest": {
-			"import": {
-				"types": "./dist/vitest.d.ts",
-				"default": "./dist/vitest.js"
-			},
-			"require": {
-				"types": "./dist/vitest.d.cts",
-				"default": "./dist/vitest.cjs"
-			}
-		},
-		"./testing": {
-			"import": {
-				"types": "./dist/testing.d.ts",
-				"default": "./dist/testing.js"
-			},
-			"require": {
-				"types": "./dist/testing.d.cts",
-				"default": "./dist/testing.cjs"
-			}
-		}
-	},
-	"bin": {
-		"typeprobe": "dist/cli.js",
-		"typeprobe-mcp": "dist/mcp.js"
-	},
-	"files": [
-		"dist"
-	],
-	"scripts": {
-		"build": "bun run tsup",
-		"bench:runtime": "bun run build && node benchmarks/runtime.mjs",
-		"typecheck": "bunx tsc --noEmit",
-		"test": "bun test",
-		"ci": "bun run typecheck && bun run build && bunx biome check . && bun test",
-		"changeset": "changeset",
-		"version": "changeset version && node scripts/sync-server-json.mjs",
-		"release": "bun run build && changeset publish",
-		"mcpb": "bun run build && bunx @anthropic-ai/mcpb@2.1.2 validate mcpb/manifest.json && node scripts/pack-mcpb.mjs",
-		"shim:pack": "npm pack ./shim/prinfer",
-		"prepublishOnly": "bun run ci",
-		"prepare": "simple-git-hooks"
-	},
-	"simple-git-hooks": {
-		"pre-commit": "bunx biome check ."
-	},
-	"keywords": [
-		"mcp",
-		"mcp-server",
-		"model-context-protocol",
-		"ai",
-		"agent",
-		"claude",
-		"claude-code",
-		"codex",
-		"cursor",
-		"llm",
-		"typescript",
-		"type-inference",
-		"types",
-		"hover",
-		"lsp",
-		"inspection",
-		"cli",
-		"testing",
-		"type-testing",
-		"snapshot",
-		"type-tests",
-		"prinfer"
-	],
-	"author": "",
+	"version": "5.0.0",
+	"description": "Agent-first TypeScript 7+ & Effect 4+ CLI and async type-testing library: multi-target hover, module audit, readability linting, structural complexity metrics, diagnostics, and completions.",
 	"license": "MIT",
+	"type": "module",
 	"homepage": "https://clockblocker.github.io/typeprobe/",
 	"bugs": {
 		"url": "https://github.com/clockblocker/typeprobe/issues"
@@ -97,21 +12,46 @@
 		"type": "git",
 		"url": "git+https://github.com/clockblocker/typeprobe.git"
 	},
-	"devDependencies": {
-		"@biomejs/biome": "2.5.7",
-		"@changesets/cli": "^2.29.8",
-		"bun-types": "latest",
-		"simple-git-hooks": "^2.13.1",
-		"tsup": "^8.0.0"
+	"keywords": [
+		"typescript",
+		"typescript-7",
+		"tsgo",
+		"effect",
+		"bun",
+		"cli",
+		"ai",
+		"agent",
+		"hover",
+		"audit",
+		"type-testing",
+		"readability"
+	],
+	"exports": {
+		".": "./src/index.ts",
+		"./testing": "./src/testing.ts"
 	},
-	"engines": {
-		"bun": ">=1.0.0",
-		"node": ">=20.0.0"
+	"bin": {
+		"typeprobe": "./src/bin.ts"
+	},
+	"scripts": {
+		"dev": "bun run src/bin.ts",
+		"typecheck": "bun --bun x tsc --noEmit",
+		"test": "bun test",
+		"lint": "bunx biome check .",
+		"build": "bun run scripts/build.ts",
+		"ci": "bun run typecheck && bun run lint && bun test && bun run build"
 	},
 	"dependencies": {
-		"@modelcontextprotocol/server": "^2.0.0",
-		"@typescript/native": "npm:typescript@^7.0.2",
-		"typescript": "^6.0.3",
-		"zod": "^4.3.6"
+		"@effect/platform-bun": "4.2.1",
+		"effect": "4.2.1",
+		"typescript": "^7.0.2",
+		"typescript6": "npm:typescript@^6.0.3"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.5.7",
+		"@types/bun": "^1.4.5"
+	},
+	"engines": {
+		"bun": ">=1.3.0"
 	}
 }

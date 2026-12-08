@@ -1,0 +1,1739 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import { Context, Effect, Layer } from "effect";
+import {
+	type Node,
+	type SourceFile,
+	SyntaxKind,
+	type TypeParameterDeclaration,
+} from "typescript/unstable/ast";
+import {
+	isClassDeclaration,
+	isEnumDeclaration,
+	isFunctionDeclaration,
+	isInterfaceDeclaration,
+	isMethodDeclaration,
+	isMethodSignatureDeclaration,
+	isPropertyAccessExpression,
+	isTypeAliasDeclaration,
+} from "typescript/unstable/ast/is";
+import {
+	API,
+	type Checker,
+	NodeBuilderFlags,
+	type Project,
+	SignatureKind,
+	type Snapshot,
+	SymbolFlags,
+	type Symbol as TsSymbol,
+	type Type,
+	TypeFlags,
+	type UnionType,
+} from "typescript/unstable/async";
+import type { FileSystem } from "typescript/unstable/fs";
+import { nearbyCandidates } from "../core/candidates.ts";
+import { measureTs6PositionCosts } from "../core/cost-ts6.ts";
+import { resolveAuditInputs } from "../core/entrypoints.ts";
+import { lineStarts, offsetForLineColumn, positionAt, stripBom } from "../core/lines.ts";
+import { type ParsedTarget, parseTargetArg } from "../core/target.ts";
+import { resolveTextColumn } from "../core/text-target.ts";
+import {
+	collectAuditableDeclarations,
+	enclosingCall,
+	findNodeAtPosition,
+	getNameNode,
+	getSymbolKind,
+	isTypeReferenceName,
+	lookupName,
+	nodeNameText,
+	tokenAtPosition,
+} from "../core/ts7-ast.ts";
+import { resolveTs7Executable, runTs7ExtendedDiagnostics } from "../core/ts7-exe.ts";
+import {
+	computeTypeMetrics,
+	hasAnyLeak,
+	type ReadabilityRules,
+	singleLine,
+	sortUnionMembers,
+	typeReadabilityIssues,
+} from "../core/type-analysis.ts";
+import {
+	CompilerError,
+	FileNotFoundError,
+	GitError,
+	SymbolNotFoundError,
+	type TypeprobeError,
+} from "../errors.ts";
+import type {
+	ApiExport,
+	ApiOutput,
+	AuditFile,
+	AuditOutput,
+	AuditSymbol,
+	AuditViolation,
+	CompilerInfo,
+	CompletionEntry,
+	DiffOutput,
+	DiffSymbolChange,
+	HoverOutput,
+	HoverResult,
+	ProjectCost,
+	TypeCost,
+} from "../schema.ts";
+
+const execFileAsync = promisify(execFile);
+
+export interface HoverCommandOptions {
+	readonly project?: string;
+	readonly full?: boolean;
+	readonly includeDocs?: boolean;
+	readonly sortUnions?: boolean;
+	readonly readable?: boolean | ReadabilityRules;
+	readonly includeCost?: boolean;
+	readonly includeMetrics?: boolean;
+}
+
+export interface AuditOptions {
+	readonly project?: string;
+	readonly includeAll?: boolean;
+	readonly readable?: boolean;
+	readonly noAny?: boolean;
+	readonly maxTypeChars?: number;
+	readonly maxNodes?: number;
+	readonly maxDepth?: number;
+	readonly maxInstantiations?: number;
+	readonly maxTypes?: number;
+	readonly maxTotalInstantiations?: number;
+	readonly includeCost?: boolean;
+	readonly includeProjectCost?: boolean;
+	readonly allow?: readonly string[];
+	readonly sort?: "source" | "name" | "cost";
+	readonly sortUnions?: boolean;
+	readonly full?: boolean;
+}
+
+export interface DiffOptions {
+	readonly baseRef?: string;
+	readonly files?: readonly string[];
+	readonly project?: string;
+	readonly failOnRegressions?: boolean;
+	readonly noAny?: boolean;
+	readonly allow?: readonly string[];
+	readonly cwd?: string;
+}
+
+export interface ApiOptions {
+	readonly symbol?: string;
+	readonly grep?: string;
+	readonly limit?: number;
+	readonly full?: boolean;
+	readonly includeDocs?: boolean;
+	readonly project?: string;
+	readonly cwd?: string;
+}
+
+export interface CompletionQuery {
+	readonly file: string;
+	readonly line: number;
+	readonly column: number;
+	readonly project?: string;
+}
+
+export interface TypeprobeShape {
+	readonly hover: (
+		targets: readonly (string | ParsedTarget)[],
+		options?: HoverCommandOptions,
+	) => Effect.Effect<HoverOutput, TypeprobeError>;
+	readonly audit: (
+		inputs: readonly string[],
+		options?: AuditOptions,
+	) => Effect.Effect<AuditOutput, TypeprobeError>;
+	readonly diff: (options?: DiffOptions) => Effect.Effect<DiffOutput, TypeprobeError>;
+	readonly api: (
+		specifierOrFile: string,
+		options?: ApiOptions,
+	) => Effect.Effect<ApiOutput, TypeprobeError>;
+	readonly completions: (
+		query: CompletionQuery,
+	) => Effect.Effect<readonly CompletionEntry[], TypeprobeError>;
+	readonly projectCost: (options?: {
+		readonly project?: string;
+		readonly file?: string;
+		readonly cwd?: string;
+	}) => Effect.Effect<ProjectCost, TypeprobeError>;
+}
+
+export class Typeprobe extends Context.Service<Typeprobe, TypeprobeShape>()(
+	"typeprobe/Typeprobe",
+) {}
+
+// ------------------------------------------------------------------ TS7 Session
+
+interface ResolvedProjectRef {
+	readonly key: string;
+	readonly root: string;
+	readonly projectFile?: string;
+}
+
+function normPathKey(p: string): string {
+	const resolved = path.resolve(p).replace(/\\/g, "/");
+	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function findNearestTsconfig(startDir: string): string | undefined {
+	let current = path.resolve(startDir);
+	for (;;) {
+		const candidate = path.join(current, "tsconfig.json");
+		if (fs.existsSync(candidate)) return candidate;
+		const parent = path.dirname(current);
+		if (parent === current) return undefined;
+		current = parent;
+	}
+}
+
+function resolveProjectRef(fileOrDir: string, project?: string): ResolvedProjectRef {
+	if (project) {
+		const resolved = path.resolve(process.cwd(), project);
+		if (!fs.existsSync(resolved)) {
+			throw new FileNotFoundError({
+				file: resolved,
+				message: `TypeScript project not found: ${resolved}`,
+				hint: "Pass -p/--project as a path to tsconfig.json or its directory.",
+			});
+		}
+		const projectFile = fs.statSync(resolved).isDirectory()
+			? path.join(resolved, "tsconfig.json")
+			: resolved;
+		if (!fs.existsSync(projectFile)) {
+			throw new FileNotFoundError({
+				file: projectFile,
+				message: `TypeScript config not found: ${projectFile}`,
+				hint: "Pass a directory containing tsconfig.json or the config file path directly.",
+			});
+		}
+		const root = path.dirname(projectFile);
+		return { key: normPathKey(projectFile), root, projectFile };
+	}
+
+	const startDir =
+		fs.existsSync(fileOrDir) && fs.statSync(fileOrDir).isDirectory()
+			? fileOrDir
+			: path.dirname(fileOrDir);
+	const tsconfig = findNearestTsconfig(startDir);
+	if (tsconfig) {
+		return { key: normPathKey(tsconfig), root: path.dirname(tsconfig), projectFile: tsconfig };
+	}
+	const root = path.resolve(startDir);
+	return { key: normPathKey(root), root };
+}
+
+class Ts7Session {
+	readonly compiler: CompilerInfo;
+	readonly root: string;
+	readonly projectFile?: string;
+	private readonly api: API;
+	private snapshot: Snapshot | undefined;
+	private readonly fileTexts = new Map<string, string>();
+	private readonly virtualReads?: (fileName: string) => string | null | undefined;
+	private queue: Promise<void> = Promise.resolve();
+
+	constructor(
+		compiler: CompilerInfo,
+		root: string,
+		projectFile?: string,
+		virtualFs?: FileSystem,
+	) {
+		this.compiler = compiler;
+		this.root = root;
+		this.projectFile = projectFile;
+		this.virtualReads = virtualFs?.readFile;
+		this.api = new API({
+			tsserverPath: compiler.exePath,
+			cwd: root,
+			...(virtualFs ? { fs: virtualFs } : {}),
+		});
+	}
+
+	private setProcessRef(active: boolean): void {
+		const client = Reflect.get(this.api, "client") as
+			| {
+					process?: {
+						ref?: () => void;
+						unref?: () => void;
+						stdin?: { ref?: () => void; unref?: () => void };
+						stdout?: { ref?: () => void; unref?: () => void };
+					};
+			  }
+			| undefined;
+		const child = client?.process;
+		if (!child) return;
+		const fn = active ? "ref" : "unref";
+		child[fn]?.();
+		child.stdin?.[fn]?.();
+		child.stdout?.[fn]?.();
+	}
+
+	run<T>(files: readonly string[], operation: (snapshot: Snapshot) => Promise<T>): Promise<T> {
+		const exec = this.queue.then(async () => {
+			this.setProcessRef(true);
+			try {
+				await this.ensureFilesOpen(files);
+				return await operation(this.snapshot!);
+			} finally {
+				this.setProcessRef(false);
+			}
+		});
+		this.queue = exec.then(
+			() => undefined,
+			() => undefined,
+		);
+		return exec;
+	}
+
+	private readCurrentText(file: string): string | null {
+		if (this.virtualReads) {
+			const v = this.virtualReads(file);
+			if (v !== undefined) return v;
+		}
+		if (!fs.existsSync(file)) return null;
+		return fs.readFileSync(file, "utf8");
+	}
+
+	private async ensureFilesOpen(files: readonly string[]): Promise<void> {
+		const toOpen: string[] = [];
+		const changed: string[] = [];
+
+		for (const file of files) {
+			const text = this.readCurrentText(file);
+			if (text === null) continue;
+			const prev = this.fileTexts.get(file);
+			if (prev === undefined) {
+				toOpen.push(file);
+				this.fileTexts.set(file, text);
+			} else if (prev !== text) {
+				changed.push(file);
+				this.fileTexts.set(file, text);
+			}
+		}
+
+		if (!this.snapshot || toOpen.length > 0 || changed.length > 0) {
+			const prevSnap = this.snapshot;
+			this.snapshot = await this.api.updateSnapshot({
+				...(toOpen.length > 0 ? { openFiles: toOpen } : {}),
+				...(!prevSnap && this.projectFile ? { openProjects: [this.projectFile] } : {}),
+				...(changed.length > 0 ? { fileChanges: { changed } } : {}),
+			});
+			await prevSnap?.dispose();
+		}
+	}
+
+	async getProjectAndSource(
+		snapshot: Snapshot,
+		file: string,
+	): Promise<{ readonly project: Project; readonly sourceFile: SourceFile }> {
+		let project = this.projectFile ? snapshot.getProject(this.projectFile) : undefined;
+		let sourceFile = project ? await project.program.getSourceFile(file) : undefined;
+
+		if (!project || !sourceFile) {
+			const fallbackProject = await snapshot.getDefaultProjectForFile(file);
+			if (fallbackProject) {
+				const fallbackSf = await fallbackProject.program.getSourceFile(file);
+				if (fallbackSf) {
+					project = fallbackProject;
+					sourceFile = fallbackSf;
+				}
+			}
+		}
+
+		if (!project || !sourceFile) {
+			throw new CompilerError({
+				message: `Could not load ${file} into a TypeScript 7 program.`,
+				hint: this.projectFile
+					? `Verify ${this.projectFile} includes ${file}, or omit -p/--project.`
+					: "Verify the file exists and is valid TypeScript.",
+			});
+		}
+		return { project, sourceFile };
+	}
+
+	async close(): Promise<void> {
+		await this.queue;
+		const snap = this.snapshot;
+		this.snapshot = undefined;
+		this.fileTexts.clear();
+		try {
+			await snap?.dispose();
+		} catch {
+			// Best-effort
+		}
+		try {
+			await this.api.close();
+		} catch {
+			// Best-effort
+		}
+	}
+}
+
+// ------------------------------------------------------------------ Type Formatting
+
+async function formatSignature(
+	project: Project,
+	signature: Awaited<ReturnType<Checker["getSignaturesOfType"]>>[number],
+	flags: number,
+): Promise<string> {
+	const decl = await project.checker.signatureToSignatureDeclaration(
+		signature,
+		SyntaxKind.CallSignature,
+		undefined,
+		flags,
+	);
+	if (!decl) return "";
+	const printed = await project.emitter.printNode(decl);
+	return singleLine(printed).replace(/;$/, "");
+}
+
+async function formatTypeParams(project: Project, node: Node, flags: number): Promise<string> {
+	const params = (
+		node as Node & { readonly typeParameters?: readonly TypeParameterDeclaration[] }
+	).typeParameters;
+	if (!params?.length) return "";
+	const parts = await Promise.all(
+		params.map(async (param) => {
+			const name = param.name.text;
+			let out = name;
+			if (param.constraint) {
+				const t = await project.checker.getTypeFromTypeNode(param.constraint);
+				if (t && !t.isErrorType()) {
+					out += ` extends ${singleLine(await project.checker.typeToString(t, undefined, flags))}`;
+				}
+			}
+			if (param.defaultType) {
+				const t = await project.checker.getTypeFromTypeNode(param.defaultType);
+				if (t && !t.isErrorType()) {
+					out += ` = ${singleLine(await project.checker.typeToString(t, undefined, flags))}`;
+				}
+			}
+			return out;
+		}),
+	);
+	return `<${parts.join(", ")}>`;
+}
+
+async function formatInterfaceBody(
+	project: Project,
+	declType: Type,
+	flags: number,
+	maxProps = 40,
+): Promise<string> {
+	const { checker } = project;
+	const props = await checker.getPropertiesOfType(declType);
+	const indexInfos = await checker.getIndexInfosOfType(declType);
+	const callSigs = await checker.getSignaturesOfType(declType, SignatureKind.Call);
+
+	const members: string[] = [];
+	for (const idx of indexInfos) {
+		const ro = idx.isReadonly ? "readonly " : "";
+		const k = singleLine(await checker.typeToString(idx.keyType, undefined, flags));
+		const v = singleLine(await checker.typeToString(idx.valueType, undefined, flags));
+		members.push(`${ro}[key: ${k}]: ${v}`);
+	}
+	for (const sig of callSigs) {
+		members.push(await formatSignature(project, sig, flags));
+	}
+
+	const limit =
+		(flags & NodeBuilderFlags.NoTruncation) !== 0
+			? props.length
+			: Math.min(props.length, maxProps);
+	for (let i = 0; i < limit; i++) {
+		const prop = props[i]!;
+		const propType = await checker.getTypeOfSymbol(prop);
+		const optional = (prop.flags & SymbolFlags.Optional) !== 0 ? "?" : "";
+		let readonlyPrefix = "";
+		const decl = await prop.valueDeclaration?.resolve();
+		if (decl) {
+			const mods = (decl as Node & { readonly modifiers?: readonly Node[] }).modifiers;
+			if (mods?.some((m) => m.kind === SyntaxKind.ReadonlyKeyword)) {
+				readonlyPrefix = "readonly ";
+			}
+		}
+		const typeStr = propType
+			? singleLine(await checker.typeToString(propType, undefined, flags))
+			: "unknown";
+		const propName = prop.name.replace(/^__@([^@]+)@\d+$/, "[$1]");
+		members.push(`${readonlyPrefix}${propName}${optional}: ${typeStr}`);
+	}
+	if (props.length > limit) {
+		members.push(`... ${props.length - limit} more ...`);
+	}
+	return members.length === 0 ? "{}" : `{ ${members.join("; ")} }`;
+}
+
+async function formatClassSummary(
+	project: Project,
+	name: string,
+	typeParamsStr: string,
+	declType: Type,
+	flags: number,
+): Promise<string> {
+	const bases = declType.isClassOrInterface() ? await project.checker.getBaseTypes(declType) : [];
+	const baseStrs = await Promise.all(
+		bases.map(async (b) => singleLine(await project.checker.typeToString(b, undefined, flags))),
+	);
+	const extendsClause = baseStrs.length > 0 ? ` extends ${baseStrs.join(", ")}` : "";
+	return `class ${name}${typeParamsStr}${extendsClause}`;
+}
+
+async function countUnionMembers(type: Type): Promise<number | undefined> {
+	if (!(type.flags & TypeFlags.Union) || type.flags & TypeFlags.Boolean) return undefined;
+	const members = await (type as UnionType).getTypes();
+	let count = members.length;
+	const booleans = members.filter((m) => m.flags & TypeFlags.BooleanLiteral);
+	if (booleans.length >= 2) count -= 1;
+	return count > 1 ? count : undefined;
+}
+
+async function hoveredTypeAt(
+	project: Project,
+	sourceFile: SourceFile,
+	file: string,
+	position: number,
+): Promise<Type | undefined> {
+	const { checker } = project;
+	const [type, symbol] = await Promise.all([
+		checker.getTypeAtPosition(file, position),
+		checker.getSymbolAtPosition(file, position),
+	]);
+	const token = tokenAtPosition(sourceFile, position);
+	if (symbol && token && isTypeReferenceName(token)) {
+		return checker.getDeclaredTypeOfSymbol(symbol);
+	}
+	if (
+		symbol &&
+		(symbol.flags & SymbolFlags.Property) !== 0 &&
+		(symbol.flags & SymbolFlags.Optional) !== 0 &&
+		token
+	) {
+		return checker.getTypeOfSymbolAtLocation(symbol, token);
+	}
+	return type;
+}
+
+async function resolveNodeHover(
+	project: Project,
+	sourceFile: SourceFile,
+	file: string,
+	position: number,
+	line: number,
+	column: number,
+	options: {
+		readonly full: boolean;
+		readonly includeDocs: boolean;
+		readonly sortUnions: boolean;
+		readonly expandInterfaces: boolean;
+	},
+): Promise<HoverResult> {
+	const { checker } = project;
+	const flags = options.full ? NodeBuilderFlags.NoTruncation : NodeBuilderFlags.None;
+	const typeText = async (t: Type, extra = 0) =>
+		singleLine(await checker.typeToString(t, undefined, flags | extra));
+
+	const node = findNodeAtPosition(sourceFile, position);
+	const type = await hoveredTypeAt(project, sourceFile, file, position);
+	const symbol = await checker.getSymbolAtPosition(file, position);
+
+	if (!type && !symbol) {
+		throw new SymbolNotFoundError({
+			file,
+			line,
+			column,
+			message: `No symbol found at ${file}:${line}:${column}.`,
+			candidates: nearbyCandidates(file, { line }),
+			hint: "Move the cursor onto an identifier, declaration name, or call expression.",
+		});
+	}
+
+	let kind = node ? getSymbolKind(node) : "symbol";
+	if (node && (kind === "identifier" || isPropertyAccessExpression(node)) && symbol) {
+		let targetSym = symbol;
+		if (targetSym.flags & SymbolFlags.Alias) {
+			const aliased = await checker.getAliasedSymbol(targetSym);
+			if (!(await checker.isUnknownSymbol(aliased))) targetSym = aliased;
+		}
+		const handle = targetSym.valueDeclaration ?? targetSym.declarations[0];
+		const decl = handle ? await handle.resolve() : undefined;
+		if (decl) {
+			const declKind = getSymbolKind(decl);
+			if (declKind !== "symbol" && declKind !== "identifier") kind = declKind;
+		}
+	}
+
+	const name = nodeNameText(node) ?? symbol?.name;
+	let documentation: string | undefined;
+	if (options.includeDocs && symbol) {
+		const doc = await checker.getDocumentationCommentOfSymbol(symbol);
+		if (doc) documentation = doc;
+	}
+
+	let signature = "";
+	let returnType: string | undefined;
+	let overloads: string[] | undefined;
+	let unionCount: number | undefined;
+
+	if (node && isTypeAliasDeclaration(node)) {
+		const declType = symbol ? await checker.getDeclaredTypeOfSymbol(symbol) : type;
+		const params = await formatTypeParams(project, node, flags);
+		const expanded = declType
+			? await typeText(declType, NodeBuilderFlags.InTypeAlias)
+			: "unknown";
+		signature = `type ${node.name.text}${params} = ${expanded}`;
+		if (declType) unionCount = await countUnionMembers(declType);
+	} else if (node && isInterfaceDeclaration(node)) {
+		const declType = symbol ? await checker.getDeclaredTypeOfSymbol(symbol) : type;
+		const params = await formatTypeParams(project, node, flags);
+		if (options.expandInterfaces && declType && !declType.isErrorType()) {
+			const body = await formatInterfaceBody(project, declType, flags);
+			signature = `interface ${node.name.text}${params} ${body}`;
+		} else {
+			signature = `interface ${node.name.text}${params}`;
+		}
+	} else if (node && isClassDeclaration(node) && node.name) {
+		const declType = symbol ? await checker.getDeclaredTypeOfSymbol(symbol) : type;
+		const params = await formatTypeParams(project, node, flags);
+		if (declType && !declType.isErrorType()) {
+			signature = await formatClassSummary(project, node.name.text, params, declType, flags);
+		} else {
+			signature = `class ${node.name.text}${params}`;
+		}
+	} else if (node && isEnumDeclaration(node)) {
+		const members = node.members.map((m) => nodeNameText(m) ?? "?").join(", ");
+		signature = `enum ${node.name.text} { ${members} }`;
+	} else if (node && enclosingCall(node) && kind === "call") {
+		const call = enclosingCall(node)!;
+		const resolvedSig = await checker.getResolvedSignature(call);
+		if (symbol) {
+			const calleeType = await checker.getTypeOfSymbol(symbol);
+			if (calleeType) {
+				const sigs = await checker.getSignaturesOfType(calleeType, SignatureKind.Call);
+				if (sigs.length > 1) {
+					overloads = await Promise.all(
+						sigs.map((s) => formatSignature(project, s, flags)),
+					);
+				}
+			}
+		}
+		if (resolvedSig) {
+			signature = await formatSignature(
+				project,
+				resolvedSig,
+				flags | NodeBuilderFlags.WriteTypeArgumentsOfSignature,
+			);
+			const ret = await checker.getReturnTypeOfSignature(resolvedSig);
+			if (ret) returnType = await typeText(ret);
+		} else if (type) {
+			signature = await typeText(type);
+		}
+	} else if (
+		node &&
+		(isFunctionDeclaration(node) ||
+			isMethodDeclaration(node) ||
+			isMethodSignatureDeclaration(node))
+	) {
+		const sig = await checker.getSignatureFromDeclaration(node);
+		if (sig) {
+			signature = await formatSignature(project, sig, flags);
+			const ret = await checker.getReturnTypeOfSignature(sig);
+			if (ret) returnType = await typeText(ret);
+		}
+		if (type) {
+			const sigs = await checker.getSignaturesOfType(type, SignatureKind.Call);
+			if (sigs.length > 1) {
+				overloads = await Promise.all(sigs.map((s) => formatSignature(project, s, flags)));
+			}
+		}
+		if (!signature && type) signature = await typeText(type);
+	} else if (type) {
+		signature = await typeText(type);
+		const sigs = await checker.getSignaturesOfType(type, SignatureKind.Call);
+		if (sigs.length === 1 && (await checker.getPropertiesOfType(type)).length === 0) {
+			const ret = await checker.getReturnTypeOfSignature(sigs[0]!);
+			if (ret) returnType = await typeText(ret);
+		} else if (sigs.length > 1) {
+			overloads = await Promise.all(sigs.map((s) => formatSignature(project, s, flags)));
+		}
+		unionCount = await countUnionMembers(type);
+	} else if (symbol) {
+		const symType = await checker.getTypeOfSymbol(symbol);
+		signature = symType ? await typeText(symType) : symbol.name;
+	}
+
+	if (options.sortUnions) {
+		signature = sortUnionMembers(signature);
+		if (returnType) returnType = sortUnionMembers(returnType);
+		if (overloads) overloads = overloads.map(sortUnionMembers);
+	}
+
+	return {
+		file,
+		signature,
+		...(returnType ? { returnType } : {}),
+		line,
+		column,
+		kind,
+		...(name ? { name } : {}),
+		...(documentation ? { documentation } : {}),
+		...(overloads ? { overloads } : {}),
+		...(unionCount !== undefined ? { unionMembers: unionCount } : {}),
+	};
+}
+
+function symbolKindFromFlags(flags: SymbolFlags): string {
+	if (flags & SymbolFlags.Function) return "function";
+	if (flags & SymbolFlags.Class) return "class";
+	if (flags & SymbolFlags.Interface) return "interface";
+	if (flags & SymbolFlags.TypeAlias) return "type";
+	if (flags & SymbolFlags.Enum) return "enum";
+	if (flags & SymbolFlags.Module) return "namespace";
+	if (flags & SymbolFlags.Variable) return "const";
+	if (flags & SymbolFlags.Property) return "property";
+	if (flags & SymbolFlags.Method) return "method";
+	return "export";
+}
+
+async function formatExportedSymbol(
+	project: Project,
+	sym: TsSymbol,
+	options: { readonly full: boolean; readonly includeDocs: boolean },
+): Promise<ApiExport> {
+	const { checker } = project;
+	const flags = options.full ? NodeBuilderFlags.NoTruncation : NodeBuilderFlags.None;
+
+	let resolved = sym;
+	if (resolved.flags & SymbolFlags.Alias) {
+		const aliased = await checker.getAliasedSymbol(resolved);
+		if (!(await checker.isUnknownSymbol(aliased))) resolved = aliased;
+	}
+
+	const kind = symbolKindFromFlags(resolved.flags);
+	const hasValue = (resolved.flags & SymbolFlags.Value) !== 0;
+	const hasType = (resolved.flags & SymbolFlags.Type) !== 0;
+
+	let signature = "";
+	let overloads: string[] | undefined;
+
+	if (hasValue) {
+		const valType = await checker.getTypeOfSymbol(resolved);
+		if (valType && !valType.isErrorType()) {
+			const callSigs = await checker.getSignaturesOfType(valType, SignatureKind.Call);
+			if (callSigs.length > 0 && (resolved.flags & SymbolFlags.Class) === 0) {
+				signature = await formatSignature(project, callSigs[0]!, flags);
+				if (callSigs.length > 1) {
+					overloads = await Promise.all(
+						callSigs.slice(1).map((s) => formatSignature(project, s, flags)),
+					);
+				}
+			} else if (resolved.flags & SymbolFlags.Class) {
+				const declType = await checker.getDeclaredTypeOfSymbol(resolved);
+				signature = !declType.isErrorType()
+					? await formatClassSummary(project, sym.name, "", declType, flags)
+					: singleLine(await checker.typeToString(valType, undefined, flags));
+			} else if (resolved.flags & SymbolFlags.Module) {
+				const nsExports = await checker.getExportsOfModule(resolved);
+				const names = nsExports.map((e) => e.name).sort();
+				const previewCount = options.full ? names.length : 12;
+				const shown = names.slice(0, previewCount).join(", ");
+				const more =
+					names.length > previewCount ? `, … +${names.length - previewCount} more` : "";
+				signature = `namespace ${sym.name} { ${shown}${more} } (${names.length} exports)`;
+			} else {
+				signature = singleLine(await checker.typeToString(valType, undefined, flags));
+			}
+		}
+	}
+
+	if (!signature && hasType) {
+		const declType = await checker.getDeclaredTypeOfSymbol(resolved);
+		if (!declType.isErrorType()) {
+			if (resolved.flags & SymbolFlags.TypeAlias) {
+				signature = `type ${sym.name} = ${singleLine(
+					await checker.typeToString(
+						declType,
+						undefined,
+						flags | NodeBuilderFlags.InTypeAlias,
+					),
+				)}`;
+			} else if (resolved.flags & SymbolFlags.Interface) {
+				const body = await formatInterfaceBody(
+					project,
+					declType,
+					flags,
+					options.full ? 200 : 12,
+				);
+				signature = `interface ${sym.name} ${body}`;
+			} else {
+				signature = singleLine(await checker.typeToString(declType, undefined, flags));
+			}
+		}
+	}
+
+	if (!signature) signature = sym.name;
+
+	let documentation: string | undefined;
+	if (options.includeDocs) {
+		const doc =
+			(await checker.getDocumentationCommentOfSymbol(resolved)) ||
+			(await checker.getDocumentationCommentOfSymbol(sym));
+		if (doc) documentation = doc;
+	}
+
+	return {
+		name: sym.name,
+		kind,
+		signature,
+		...(overloads?.length ? { overloads } : {}),
+		...(documentation ? { documentation } : {}),
+	};
+}
+
+// ------------------------------------------------------------------ Service Implementation
+
+function assertExistingFile(file: string, cwd: string = process.cwd()): string {
+	const abs = path.resolve(cwd, file);
+	let stats: fs.Stats;
+	try {
+		stats = fs.statSync(abs);
+	} catch {
+		throw new FileNotFoundError({
+			file: abs,
+			message: `File not found: ${abs}`,
+			hint: "Check that the file path exists relative to the current directory.",
+		});
+	}
+	if (!stats.isFile()) {
+		throw new FileNotFoundError({
+			file: abs,
+			message: `Not a file: ${abs} is a ${stats.isDirectory() ? "directory" : "special file"}.`,
+			hint: "Pass a TypeScript source file path.",
+		});
+	}
+	return abs;
+}
+
+async function runGit(cwd: string, args: readonly string[]): Promise<string> {
+	try {
+		const { stdout } = await execFileAsync("git", [...args], {
+			cwd,
+			maxBuffer: 16 * 1024 * 1024,
+		});
+		return stdout;
+	} catch (err: unknown) {
+		const e = err as { stderr?: string; message?: string };
+		throw new GitError({
+			message: `git ${args.join(" ")} failed: ${e.stderr?.trim() || e.message || String(err)}`,
+			hint: "Run `typeprobe diff` inside a git repository and ensure the base ref exists.",
+			cause: err,
+		});
+	}
+}
+
+export function makeTypeprobeService(): {
+	readonly service: TypeprobeShape;
+	readonly close: () => Promise<void>;
+} {
+	const sessions = new Map<string, Ts7Session>();
+
+	const getSession = (fileOrDir: string, project?: string): Ts7Session => {
+		const ref = resolveProjectRef(fileOrDir, project);
+		const compiler = resolveTs7Executable(ref.root);
+		const key = `${compiler.exePath}\0${ref.key}`;
+		let session = sessions.get(key);
+		if (!session) {
+			session = new Ts7Session(compiler, ref.root, ref.projectFile);
+			sessions.set(key, session);
+		}
+		return session;
+	};
+
+	const close = async (): Promise<void> => {
+		const active = [...sessions.values()];
+		sessions.clear();
+		await Promise.all(active.map((s) => s.close()));
+	};
+
+	const wrapPromise = <A>(fn: () => Promise<A>): Effect.Effect<A, TypeprobeError> =>
+		Effect.tryPromise({
+			try: fn,
+			catch: (err) => {
+				if (
+					typeof err === "object" &&
+					err !== null &&
+					"_tag" in err &&
+					typeof (err as { _tag: unknown })._tag === "string"
+				) {
+					return err as TypeprobeError;
+				}
+				return new CompilerError({
+					message: err instanceof Error ? err.message : String(err),
+					hint: "Check the TypeScript file and tsconfig.json, or re-run with --format json for details.",
+					cause: err,
+				});
+			},
+		});
+
+	const hoverImpl = async (
+		rawTargets: readonly (string | ParsedTarget)[],
+		options: HoverCommandOptions = {},
+	): Promise<HoverOutput> => {
+		const parsedTargets = rawTargets.map((t) =>
+			typeof t === "string"
+				? { raw: t, parsed: parseTargetArg(t) }
+				: { raw: undefined, parsed: t },
+		);
+
+		const absFiles = parsedTargets.map((t) => assertExistingFile(t.parsed.file));
+		const firstSession = getSession(absFiles[0]!, options.project);
+
+		// Group indices by session so all targets in one project share one snapshot update!
+		const bySession = new Map<Ts7Session, number[]>();
+		for (let i = 0; i < parsedTargets.length; i++) {
+			const session = getSession(absFiles[i]!, options.project);
+			const list = bySession.get(session) ?? [];
+			list.push(i);
+			bySession.set(session, list);
+		}
+
+		const results = new Array<HoverResult>(parsedTargets.length);
+		const readabilityRules: ReadabilityRules | undefined =
+			options.readable === true
+				? {}
+				: typeof options.readable === "object"
+					? options.readable
+					: undefined;
+
+		for (const [session, indices] of bySession) {
+			const sessionFiles = [...new Set(indices.map((i) => absFiles[i]!))];
+			await session.run(sessionFiles, async (snapshot) => {
+				for (const idx of indices) {
+					const entry = parsedTargets[idx]!;
+					const absFile = absFiles[idx]!;
+					const { project, sourceFile } = await session.getProjectAndSource(
+						snapshot,
+						absFile,
+					);
+					const cleanText = stripBom(sourceFile.text);
+					const starts = lineStarts(cleanText);
+
+					let line: number;
+					let column: number;
+					let position: number;
+					let alternatives: HoverResult["alternatives"];
+
+					if (entry.parsed.kind === "name") {
+						const cands = nearbyCandidates(absFile, {
+							line: entry.parsed.line,
+							query: entry.parsed.name,
+							strict: true,
+						});
+						const found = lookupName(
+							sourceFile,
+							entry.parsed.name,
+							entry.parsed.line,
+							entry.parsed.file,
+							cands,
+						);
+						const nameNode = getNameNode(found.node);
+						position = nameNode.getStart(sourceFile);
+						const lc = positionAt(starts, position);
+						line = lc.line + 1;
+						column = lc.character + 1;
+						alternatives = found.alternatives;
+					} else if (entry.parsed.kind === "text") {
+						line = entry.parsed.line;
+						column = resolveTextColumn(
+							cleanText,
+							{ line, text: entry.parsed.text },
+							entry.parsed.file,
+						);
+						position = offsetForLineColumn(cleanText, line, column, absFile);
+					} else {
+						line = entry.parsed.line;
+						column = entry.parsed.column;
+						position = offsetForLineColumn(cleanText, line, column, absFile);
+					}
+
+					const res = await resolveNodeHover(
+						project,
+						sourceFile,
+						absFile,
+						position,
+						line,
+						column,
+						{
+							full: options.full ?? false,
+							includeDocs: options.includeDocs ?? false,
+							sortUnions: options.sortUnions ?? false,
+							expandInterfaces: true,
+						},
+					);
+
+					const issues = readabilityRules
+						? typeReadabilityIssues(res.signature, readabilityRules)
+						: undefined;
+					const metrics =
+						options.includeMetrics || options.includeCost
+							? computeTypeMetrics(res.signature, res.unionMembers)
+							: undefined;
+
+					results[idx] = {
+						...res,
+						...(alternatives?.length ? { alternatives } : {}),
+						...(issues ? { issues } : {}),
+						...(metrics ? { metrics } : {}),
+						...(entry.raw ? { target: entry.raw } : {}),
+					};
+				}
+			});
+		}
+
+		// Optional lazy TS6 deterministic instantiation cost (grouped by file)
+		if (options.includeCost) {
+			const byFile = new Map<string, number[]>();
+			for (let i = 0; i < results.length; i++) {
+				const f = results[i]!.file;
+				const list = byFile.get(f) ?? [];
+				list.push(i);
+				byFile.set(f, list);
+			}
+			for (const [file, idxs] of byFile) {
+				const { costs } = await measureTs6PositionCosts(
+					file,
+					idxs.map((i) => ({ line: results[i]!.line, column: results[i]!.column })),
+					{ project: options.project },
+				);
+				for (let k = 0; k < idxs.length; k++) {
+					const idx = idxs[k]!;
+					results[idx] = { ...results[idx]!, cost: costs[k] };
+				}
+			}
+		}
+
+		return { compiler: firstSession.compiler, results };
+	};
+
+	const auditFilesInSession = async (
+		session: Ts7Session,
+		files: readonly string[],
+		options: {
+			readonly includeAll: boolean;
+			readonly full: boolean;
+			readonly sortUnions: boolean;
+			readonly rules: ReadabilityRules;
+			readonly sort: "source" | "name" | "cost";
+			readonly needTs6Cost: boolean;
+			readonly project?: string;
+		},
+	): Promise<AuditFile[]> => {
+		const auditedFiles: AuditFile[] = [];
+
+		await session.run(files, async (snapshot) => {
+			for (const absFile of files) {
+				const { project, sourceFile } = await session.getProjectAndSource(
+					snapshot,
+					absFile,
+				);
+				const decls = collectAuditableDeclarations(sourceFile, options.includeAll);
+				const symbols: AuditSymbol[] = [];
+
+				for (const decl of decls) {
+					const hover = await resolveNodeHover(
+						project,
+						sourceFile,
+						absFile,
+						decl.position,
+						decl.line,
+						decl.column,
+						{
+							full: options.full,
+							includeDocs: false,
+							sortUnions: options.sortUnions,
+							expandInterfaces: true,
+						},
+					);
+					const issues = typeReadabilityIssues(hover.signature, options.rules);
+					const metrics = computeTypeMetrics(hover.signature, hover.unionMembers);
+					symbols.push({
+						name: decl.name,
+						kind: decl.kind,
+						exported: decl.exported,
+						line: decl.line,
+						column: decl.column,
+						signature: hover.signature,
+						...(hover.returnType ? { returnType: hover.returnType } : {}),
+						issues,
+						metrics,
+					});
+				}
+
+				let combinedCost: TypeCost | undefined;
+				if (options.needTs6Cost && symbols.length > 0) {
+					const measured = await measureTs6PositionCosts(
+						absFile,
+						symbols.map((s) => ({ line: s.line, column: s.column })),
+						{ project: options.project, includeCombined: true },
+					);
+					combinedCost = measured.combined;
+					for (let i = 0; i < symbols.length; i++) {
+						symbols[i] = { ...symbols[i]!, cost: measured.costs[i] };
+					}
+				}
+
+				if (options.sort === "name") {
+					symbols.sort((a, b) => a.name.localeCompare(b.name) || a.line - b.line);
+				} else if (options.sort === "cost") {
+					symbols.sort(
+						(a, b) =>
+							(b.cost?.instantiations ?? 0) - (a.cost?.instantiations ?? 0) ||
+							b.metrics.nodes - a.metrics.nodes ||
+							b.metrics.chars - a.metrics.chars ||
+							a.line - b.line,
+					);
+				}
+
+				const totals = {
+					symbols: symbols.length,
+					issues: symbols.reduce((sum, s) => sum + s.issues.length, 0),
+					chars: symbols.reduce((sum, s) => sum + s.metrics.chars, 0),
+					nodes: symbols.reduce((sum, s) => sum + s.metrics.nodes, 0),
+					maxDepth: symbols.reduce((max, s) => Math.max(max, s.metrics.depth), 0),
+					maxUnion: symbols.reduce((max, s) => Math.max(max, s.metrics.unionMembers), 0),
+				};
+
+				auditedFiles.push({
+					file: absFile,
+					symbols,
+					totals,
+					...(combinedCost ? { combinedCost } : {}),
+				});
+			}
+		});
+
+		return auditedFiles;
+	};
+
+	const auditImpl = async (
+		inputs: readonly string[],
+		options: AuditOptions = {},
+	): Promise<AuditOutput> => {
+		const absFiles = resolveAuditInputs(inputs);
+		const firstSession = getSession(absFiles[0]!, options.project);
+
+		const rules: ReadabilityRules = {
+			noAny: options.noAny ?? false,
+			...(options.maxTypeChars !== undefined && options.maxTypeChars > 0
+				? { maxChars: options.maxTypeChars }
+				: {}),
+			...(options.allow?.length ? { allow: options.allow } : {}),
+		};
+
+		const needTs6Cost =
+			Boolean(options.includeCost) ||
+			options.maxInstantiations !== undefined ||
+			options.maxTypes !== undefined ||
+			options.maxTotalInstantiations !== undefined;
+
+		// Group files by session so monorepo packages with different tsconfigs each use their own!
+		const bySession = new Map<Ts7Session, string[]>();
+		for (const f of absFiles) {
+			const s = getSession(f, options.project);
+			const list = bySession.get(s) ?? [];
+			list.push(f);
+			bySession.set(s, list);
+		}
+
+		const auditedFiles: AuditFile[] = [];
+		for (const [session, groupFiles] of bySession) {
+			const batch = await auditFilesInSession(session, groupFiles, {
+				includeAll: options.includeAll ?? false,
+				full: options.full ?? true,
+				sortUnions: options.sortUnions ?? false,
+				rules,
+				sort: options.sort ?? "source",
+				needTs6Cost,
+				project: options.project,
+			});
+			auditedFiles.push(...batch);
+		}
+
+		let projectCost: ProjectCost | undefined;
+		if (options.includeProjectCost) {
+			projectCost = await runTs7ExtendedDiagnostics(firstSession.compiler, {
+				project: firstSession.projectFile,
+				file: firstSession.projectFile ? undefined : absFiles[0],
+				cwd: firstSession.root,
+			});
+		}
+
+		// Evaluate CI / agent gates
+		const violations: AuditViolation[] = [];
+		for (const f of auditedFiles) {
+			for (const sym of f.symbols) {
+				if (options.readable || options.noAny || options.maxTypeChars) {
+					for (const issue of sym.issues) {
+						const gateApplies =
+							(options.readable &&
+								(issue.rule === "utility-type" ||
+									issue.rule === "object-intersection" ||
+									issue.rule === "truncation")) ||
+							(options.noAny && issue.rule === "any-leak") ||
+							(options.maxTypeChars !== undefined && issue.rule === "oversized");
+						if (gateApplies) {
+							violations.push({
+								file: f.file,
+								symbol: sym.name,
+								line: sym.line,
+								gate: issue.rule,
+								message: issue.message,
+							});
+						}
+					}
+				}
+				if (options.maxNodes !== undefined && sym.metrics.nodes > options.maxNodes) {
+					violations.push({
+						file: f.file,
+						symbol: sym.name,
+						line: sym.line,
+						gate: "max-nodes",
+						message: `Type complexity ${sym.metrics.nodes} nodes exceeds --max-nodes ${options.maxNodes}.`,
+					});
+				}
+				if (options.maxDepth !== undefined && sym.metrics.depth > options.maxDepth) {
+					violations.push({
+						file: f.file,
+						symbol: sym.name,
+						line: sym.line,
+						gate: "max-depth",
+						message: `Type nesting depth ${sym.metrics.depth} exceeds --max-depth ${options.maxDepth}.`,
+					});
+				}
+				if (
+					options.maxInstantiations !== undefined &&
+					sym.cost &&
+					sym.cost.instantiations > options.maxInstantiations
+				) {
+					violations.push({
+						file: f.file,
+						symbol: sym.name,
+						line: sym.line,
+						gate: "max-instantiations",
+						message: `${sym.cost.instantiations} instantiations exceeds --max-instantiations ${options.maxInstantiations}.`,
+					});
+				}
+				if (
+					options.maxTypes !== undefined &&
+					sym.cost &&
+					sym.cost.types > options.maxTypes
+				) {
+					violations.push({
+						file: f.file,
+						symbol: sym.name,
+						line: sym.line,
+						gate: "max-types",
+						message: `${sym.cost.types} types exceeds --max-types ${options.maxTypes}.`,
+					});
+				}
+			}
+
+			if (
+				options.maxTotalInstantiations !== undefined &&
+				f.combinedCost &&
+				f.combinedCost.instantiations > options.maxTotalInstantiations
+			) {
+				violations.push({
+					file: f.file,
+					gate: "max-total-instantiations",
+					message: `Module combined cost ${f.combinedCost.instantiations} instantiations exceeds --max-total-instantiations ${options.maxTotalInstantiations}.`,
+				});
+			}
+		}
+
+		return {
+			compiler: firstSession.compiler,
+			files: auditedFiles,
+			...(projectCost ? { projectCost } : {}),
+			passed: violations.length === 0,
+			violations,
+		};
+	};
+
+	const diffImpl = async (options: DiffOptions = {}): Promise<DiffOutput> => {
+		const cwd = path.resolve(options.cwd ?? process.cwd());
+		const baseRef = options.baseRef ?? "HEAD";
+		const repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+
+		// Discover changed TypeScript files between baseRef and working tree
+		const isTsSource = (rel: string) => /\.[cm]?tsx?$/i.test(rel) && !rel.endsWith(".d.ts");
+
+		let relFiles: string[];
+		if (options.files?.length) {
+			relFiles = options.files
+				.map((f) => path.relative(repoRoot, path.resolve(cwd, f)).replace(/\\/g, "/"))
+				.filter(isTsSource);
+		} else {
+			const diffOut = await runGit(repoRoot, ["diff", "--name-only", baseRef]);
+			const tracked = diffOut
+				.split(/\r?\n/)
+				.map((l) => l.trim())
+				.filter((l) => l.length > 0 && isTsSource(l));
+			let untracked: string[] = [];
+			if (baseRef === "HEAD") {
+				const lsOut = await runGit(repoRoot, [
+					"ls-files",
+					"--others",
+					"--exclude-standard",
+				]);
+				untracked = lsOut
+					.split(/\r?\n/)
+					.map((l) => l.trim())
+					.filter((l) => l.length > 0 && isTsSource(l));
+			}
+			relFiles = [...new Set([...tracked, ...untracked])].sort();
+		}
+
+		const compiler = resolveTs7Executable(repoRoot);
+		if (relFiles.length === 0) {
+			return {
+				compiler,
+				baseRef,
+				filesChecked: [],
+				changes: [],
+				summary: { added: 0, removed: 0, changed: 0, regressions: 0 },
+				passed: true,
+			};
+		}
+
+		const rules: ReadabilityRules = {
+			noAny: options.noAny ?? false,
+			...(options.allow?.length ? { allow: options.allow } : {}),
+		};
+
+		// Collect base contents via `git show <baseRef>:<rel>`
+		const baseOverrides = new Map<string, string | null>();
+		const baseExistingAbs: string[] = [];
+		const workExistingAbs: string[] = [];
+
+		for (const rel of relFiles) {
+			const abs = path.resolve(repoRoot, rel);
+			const normKey = normPathKey(abs);
+			if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+				workExistingAbs.push(abs);
+			}
+			try {
+				const content = await runGit(repoRoot, ["show", `${baseRef}:${rel}`]);
+				baseOverrides.set(normKey, content);
+				baseExistingAbs.push(abs);
+			} catch {
+				// File did not exist at baseRef (newly added)
+				baseOverrides.set(normKey, null);
+			}
+		}
+
+		// Audit working tree files
+		const afterByFile = new Map<string, AuditFile>();
+		if (workExistingAbs.length > 0) {
+			const bySession = new Map<Ts7Session, string[]>();
+			for (const f of workExistingAbs) {
+				const s = getSession(f, options.project);
+				const list = bySession.get(s) ?? [];
+				list.push(f);
+				bySession.set(s, list);
+			}
+			for (const [session, group] of bySession) {
+				const audited = await auditFilesInSession(session, group, {
+					includeAll: false,
+					full: true,
+					sortUnions: true,
+					rules,
+					sort: "source",
+					needTs6Cost: false,
+					project: options.project,
+				});
+				for (const item of audited) afterByFile.set(normPathKey(item.file), item);
+			}
+		}
+
+		// Audit baseRef files using an isolated virtual-FS TS7 session (zero temp files, zero mutation!)
+		const beforeByFile = new Map<string, AuditFile>();
+		if (baseExistingAbs.length > 0) {
+			const ref = resolveProjectRef(baseExistingAbs[0]!, options.project);
+			const virtualFs: FileSystem = {
+				fileExists: (fileName) => {
+					const k = normPathKey(fileName);
+					if (baseOverrides.has(k)) return baseOverrides.get(k) !== null;
+					return undefined;
+				},
+				readFile: (fileName) => {
+					const k = normPathKey(fileName);
+					if (baseOverrides.has(k)) return baseOverrides.get(k);
+					return undefined;
+				},
+			};
+			const baseSession = new Ts7Session(compiler, ref.root, ref.projectFile, virtualFs);
+			try {
+				const audited = await auditFilesInSession(baseSession, baseExistingAbs, {
+					includeAll: false,
+					full: true,
+					sortUnions: true,
+					rules,
+					sort: "source",
+					needTs6Cost: false,
+					project: options.project,
+				});
+				for (const item of audited) beforeByFile.set(normPathKey(item.file), item);
+			} finally {
+				await baseSession.close();
+			}
+		}
+
+		const changes: DiffSymbolChange[] = [];
+		for (const rel of relFiles) {
+			const abs = path.resolve(repoRoot, rel);
+			const key = normPathKey(abs);
+			const beforeMap = new Map(
+				(beforeByFile.get(key)?.symbols ?? []).map((s) => [s.name, s]),
+			);
+			const afterMap = new Map((afterByFile.get(key)?.symbols ?? []).map((s) => [s.name, s]));
+			const allNames = [...new Set([...beforeMap.keys(), ...afterMap.keys()])];
+
+			for (const name of allNames) {
+				const before = beforeMap.get(name);
+				const after = afterMap.get(name);
+
+				if (!before && after) {
+					const introducedAny = hasAnyLeak(after.signature);
+					const regressed = after.issues.length > 0 || introducedAny;
+					changes.push({
+						file: rel,
+						name,
+						kind: "added",
+						symbolKind: after.kind,
+						after: after.signature,
+						afterLine: after.line,
+						afterMetrics: after.metrics,
+						newIssues: [...after.issues],
+						resolvedIssues: [],
+						introducedAny,
+						regressed,
+					});
+				} else if (before && !after) {
+					changes.push({
+						file: rel,
+						name,
+						kind: "removed",
+						symbolKind: before.kind,
+						before: before.signature,
+						beforeLine: before.line,
+						beforeMetrics: before.metrics,
+						newIssues: [],
+						resolvedIssues: [...before.issues],
+						introducedAny: false,
+						regressed: false,
+					});
+				} else if (before && after && before.signature !== after.signature) {
+					const beforeIssueKeys = new Set(
+						before.issues.map((i) => `${i.rule}:${i.text}`),
+					);
+					const afterIssueKeys = new Set(after.issues.map((i) => `${i.rule}:${i.text}`));
+					const newIssues = after.issues.filter(
+						(i) => !beforeIssueKeys.has(`${i.rule}:${i.text}`),
+					);
+					const resolvedIssues = before.issues.filter(
+						(i) => !afterIssueKeys.has(`${i.rule}:${i.text}`),
+					);
+					const introducedAny =
+						!hasAnyLeak(before.signature) && hasAnyLeak(after.signature);
+					const regressed = newIssues.length > 0 || introducedAny;
+					changes.push({
+						file: rel,
+						name,
+						kind: "changed",
+						symbolKind: after.kind,
+						before: before.signature,
+						after: after.signature,
+						beforeLine: before.line,
+						afterLine: after.line,
+						beforeMetrics: before.metrics,
+						afterMetrics: after.metrics,
+						newIssues,
+						resolvedIssues,
+						introducedAny,
+						regressed,
+					});
+				}
+			}
+		}
+
+		const summary = {
+			added: changes.filter((c) => c.kind === "added").length,
+			removed: changes.filter((c) => c.kind === "removed").length,
+			changed: changes.filter((c) => c.kind === "changed").length,
+			regressions: changes.filter((c) => c.regressed).length,
+		};
+
+		return {
+			compiler,
+			baseRef,
+			filesChecked: relFiles,
+			changes,
+			summary,
+			passed: options.failOnRegressions ? summary.regressions === 0 : true,
+		};
+	};
+
+	const apiImpl = async (
+		specifierOrFile: string,
+		options: ApiOptions = {},
+	): Promise<ApiOutput> => {
+		const cwd = path.resolve(options.cwd ?? process.cwd());
+		const maybeLocal = path.resolve(cwd, specifierOrFile);
+		const isLocalFile =
+			fs.existsSync(maybeLocal) &&
+			fs.statSync(maybeLocal).isFile() &&
+			/\.[cm]?[jt]sx?$/i.test(maybeLocal);
+
+		const filterAndFormat = async (
+			project: Project,
+			allExports: readonly TsSymbol[],
+			compiler: CompilerInfo,
+			resolvedFrom: string,
+		): Promise<ApiOutput> => {
+			let scopeExports = [...allExports];
+			let effectiveSpecifier = specifierOrFile;
+			let finalSymbol = options.symbol;
+
+			// Support drilling into namespace re-exports: `api effect/cli Command` or `api effect/cli Command.make`
+			if (finalSymbol) {
+				const segments = finalSymbol.split(".").filter((s) => s.length > 0);
+				for (let idx = 0; idx < segments.length; idx++) {
+					const seg = segments[idx]!;
+					const match =
+						scopeExports.find((s) => s.name === seg) ??
+						scopeExports.find((s) => s.name.toLowerCase() === seg.toLowerCase());
+					if (!match) {
+						const q = seg.toLowerCase();
+						const candidates = scopeExports
+							.filter((s) => s.name.toLowerCase().includes(q))
+							.slice(0, 8)
+							.map((s) => s.name);
+						throw new SymbolNotFoundError({
+							file: effectiveSpecifier,
+							query: finalSymbol,
+							message: `Export "${seg}" not found in "${effectiveSpecifier}".`,
+							...(candidates.length > 0 ? { candidates } : {}),
+							hint: `Run \`typeprobe api ${specifierOrFile} --grep ${seg}\` to search exports.`,
+						});
+					}
+
+					let resolvedMatch = match;
+					if (resolvedMatch.flags & SymbolFlags.Alias) {
+						const aliased = await project.checker.getAliasedSymbol(resolvedMatch);
+						if (!(await project.checker.isUnknownSymbol(aliased)))
+							resolvedMatch = aliased;
+					}
+
+					const isLast = idx === segments.length - 1;
+					const isNamespaceOnly =
+						(resolvedMatch.flags & SymbolFlags.Module) !== 0 &&
+						(resolvedMatch.flags &
+							(SymbolFlags.Function | SymbolFlags.Class | SymbolFlags.Variable)) ===
+							0;
+
+					if (!isLast || isNamespaceOnly) {
+						const nested = await project.checker.getExportsOfModule(resolvedMatch);
+						if (nested.length > 0) {
+							scopeExports = [...nested];
+							effectiveSpecifier = `${effectiveSpecifier} -> ${match.name}`;
+							if (isLast) {
+								finalSymbol = undefined;
+							}
+							continue;
+						}
+					}
+
+					if (isLast) {
+						scopeExports = [match];
+						finalSymbol = undefined;
+					}
+				}
+			}
+
+			let selected = [...scopeExports].sort((a, b) => a.name.localeCompare(b.name));
+
+			if (options.grep) {
+				let matcher: (name: string) => boolean;
+				try {
+					const re = new RegExp(options.grep, "i");
+					matcher = (name) => re.test(name);
+				} catch {
+					const lower = options.grep.toLowerCase();
+					matcher = (name) => name.toLowerCase().includes(lower);
+				}
+				selected = selected.filter((s) => matcher(s.name));
+			}
+
+			const matchedExports = selected.length;
+			const limit = options.limit ?? (options.symbol ? 50 : 40);
+			const sliced = limit > 0 ? selected.slice(0, limit) : selected;
+			const formatted = await Promise.all(
+				sliced.map((s) =>
+					formatExportedSymbol(project, s, {
+						full:
+							options.full ??
+							Boolean(options.symbol && !options.grep && sliced.length <= 5),
+						includeDocs:
+							options.includeDocs ?? Boolean(options.symbol && sliced.length <= 5),
+					}),
+				),
+			);
+
+			return {
+				compiler,
+				specifier: effectiveSpecifier,
+				resolvedFrom,
+				totalExports: scopeExports.length,
+				matchedExports,
+				truncated: sliced.length < matchedExports,
+				exports: formatted,
+			};
+		};
+
+		if (isLocalFile) {
+			const session = getSession(maybeLocal, options.project);
+			return session.run([maybeLocal], async (snapshot) => {
+				const { project, sourceFile } = await session.getProjectAndSource(
+					snapshot,
+					maybeLocal,
+				);
+				const modSym = await project.checker.getSymbolAtLocation(sourceFile);
+				const allExports = modSym ? await project.checker.getExportsOfModule(modSym) : [];
+				return filterAndFormat(project, allExports, session.compiler, maybeLocal);
+			});
+		}
+
+		// Package / subpath specifier: resolve via virtual probe file in TS7 overlay!
+		const ref = resolveProjectRef(cwd, options.project);
+		const compiler = resolveTs7Executable(ref.root);
+
+		// Place virtual probe inside the project root (or src/ if present) so tsconfig includes & customConditions apply
+		const probeDir = fs.existsSync(path.join(ref.root, "src"))
+			? path.join(ref.root, "src")
+			: ref.root;
+		const probeFile = path.join(probeDir, "__typeprobe_api_probe__.ts");
+		const probeCode = `import type * as __typeprobe_mod from ${JSON.stringify(specifierOrFile)};\nexport type __Probe = typeof __typeprobe_mod;\n`;
+		const probeKey = normPathKey(probeFile);
+		const probeDirKey = normPathKey(probeDir);
+
+		const virtualFs: FileSystem = {
+			fileExists: (fileName) => (normPathKey(fileName) === probeKey ? true : undefined),
+			readFile: (fileName) => (normPathKey(fileName) === probeKey ? probeCode : undefined),
+			getAccessibleEntries: (dirName) => {
+				if (normPathKey(dirName) !== probeDirKey) return undefined;
+				try {
+					const entries = fs.readdirSync(probeDir, { withFileTypes: true });
+					const files = entries.filter((e) => e.isFile()).map((e) => e.name);
+					const directories = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+					if (!files.includes("__typeprobe_api_probe__.ts")) {
+						files.push("__typeprobe_api_probe__.ts");
+					}
+					return { files, directories };
+				} catch {
+					return undefined;
+				}
+			},
+		};
+
+		const session = new Ts7Session(compiler, ref.root, ref.projectFile, virtualFs);
+		try {
+			return await session.run([probeFile], async (snapshot) => {
+				const { project } = await session.getProjectAndSource(snapshot, probeFile);
+				const idx = probeCode.indexOf("__typeprobe_mod");
+				const sym = await project.checker.getSymbolAtPosition(probeFile, idx);
+				const aliased = sym ? await project.checker.getAliasedSymbol(sym) : undefined;
+				if (!aliased || (await project.checker.isUnknownSymbol(aliased))) {
+					throw new SymbolNotFoundError({
+						file: specifierOrFile,
+						query: specifierOrFile,
+						message: `Could not resolve module "${specifierOrFile}" from ${ref.projectFile ?? ref.root}.`,
+						hint: "Pass -p/--project pointing to the tsconfig.json of a project where the package is installed.",
+					});
+				}
+				const allExports = await project.checker.getExportsOfModule(aliased);
+				return filterAndFormat(project, allExports, compiler, ref.projectFile ?? ref.root);
+			});
+		} finally {
+			await session.close();
+		}
+	};
+
+	const completionsImpl = async (query: CompletionQuery): Promise<readonly CompletionEntry[]> => {
+		const absFile = assertExistingFile(query.file);
+		const session = getSession(absFile, query.project);
+		return session.run([absFile], async (snapshot) => {
+			const { project, sourceFile } = await session.getProjectAndSource(snapshot, absFile);
+			const position = offsetForLineColumn(
+				sourceFile.text,
+				query.line,
+				query.column,
+				absFile,
+			);
+			const info = await project.checker.getCompletionsAtPosition(absFile, position);
+			return (info?.entries ?? []).map((e) => ({
+				name: e.name,
+				...(e.kind !== undefined ? { kind: e.kind } : {}),
+				...(e.sortText !== undefined ? { sortText: e.sortText } : {}),
+				...(e.insertText !== undefined ? { insertText: e.insertText } : {}),
+				...(e.detail !== undefined ? { detail: e.detail } : {}),
+			}));
+		});
+	};
+
+	const projectCostImpl = async (options?: {
+		readonly project?: string;
+		readonly file?: string;
+		readonly cwd?: string;
+	}): Promise<ProjectCost> => {
+		const cwd = path.resolve(options?.cwd ?? process.cwd());
+		const ref = resolveProjectRef(options?.file ?? cwd, options?.project);
+		const compiler = resolveTs7Executable(ref.root);
+		return runTs7ExtendedDiagnostics(compiler, {
+			project: ref.projectFile,
+			file: options?.file ? path.resolve(cwd, options.file) : undefined,
+			cwd: ref.root,
+		});
+	};
+
+	return {
+		service: {
+			hover: (targets, options) => wrapPromise(() => hoverImpl(targets, options)),
+			audit: (inputs, options) => wrapPromise(() => auditImpl(inputs, options)),
+			diff: (options) => wrapPromise(() => diffImpl(options)),
+			api: (specifierOrFile, options) => wrapPromise(() => apiImpl(specifierOrFile, options)),
+			completions: (query) => wrapPromise(() => completionsImpl(query)),
+			projectCost: (options) => wrapPromise(() => projectCostImpl(options)),
+		},
+		close,
+	};
+}
+
+/**
+ * Effect v4 scoped `Layer` providing `Typeprobe`.
+ * Lazily opens TS7 sessions on demand and closes all child processes when the scope exits.
+ */
+export const TypeprobeLive: Layer.Layer<Typeprobe> = Layer.effect(
+	Typeprobe,
+	Effect.acquireRelease(
+		Effect.sync(() => makeTypeprobeService()),
+		(handle) => Effect.promise(() => handle.close()),
+	).pipe(Effect.map((h) => h.service)),
+);

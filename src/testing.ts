@@ -1,1700 +1,600 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript";
+import { Effect } from "effect";
+import { measureTs6PositionCosts } from "./core/cost-ts6.ts";
+import type { ParsedTarget } from "./core/target.ts";
+import { resolveTextColumn } from "./core/text-target.ts";
 import {
-	COMPILER_MODES,
-	compilerDirectory,
-	compilerMode,
-	resolveTypeScript6,
-	withCompilerInfo,
-} from "./compiler.js";
-import { contractError } from "./contract.js";
-import {
-	type CostTarget,
-	measureCombinedCost,
-	measureTargetCosts,
-} from "./core/hover-cost.js";
-import {
+	computeTypeMetrics,
 	DEFAULT_UTILITY_TYPES,
-	type ReadabilityIssue,
-	type ReadabilityRule,
+	hasAnyLeak,
 	type ReadabilityRules,
 	typeReadabilityIssues,
-} from "./core/readability.js";
-import { resolveTextColumn } from "./core/text-target.js";
-import { withTypeScript } from "./core/ts-runtime.js";
-import { COST_NEEDS_TYPESCRIPT6, TypeprobeError } from "./errors.js";
-import { hover } from "./index.js";
-import { callNative, closeNative, DEFAULT_TIMEOUT_MS } from "./native-sync.js";
-import type {
-	CompilerInfo,
-	CompilerMode,
-	HoverCost,
-	HoverOptions,
-	HoverResult,
-} from "./types.js";
+} from "./core/type-analysis.ts";
+import { FileNotFoundError, TargetParseError } from "./errors.ts";
+import type { HoverResult, ReadabilityIssue, TypeCost, TypeMetrics } from "./schema.ts";
+import {
+	makeTypeprobeService,
+	Typeprobe,
+	TypeprobeLive,
+	type TypeprobeShape,
+} from "./services/Typeprobe.ts";
 
-export { PrinferError, TypeprobeError } from "./errors.js";
 export {
+	computeTypeMetrics,
 	DEFAULT_UTILITY_TYPES,
 	type ReadabilityIssue,
-	type ReadabilityRule,
 	type ReadabilityRules,
+	Typeprobe,
+	TypeprobeLive,
 	typeReadabilityIssues,
 };
 
 /**
- * A source file for the testing helpers. Pass `import.meta.url` for the test
- * file itself, or `new URL("../src/module.ts", import.meta.url)` for another
- * module. Relative path strings resolve against `process.cwd()`.
+ * A source file for testing helpers. Pass `import.meta.url` for the test file
+ * itself, `new URL("../src/mod.ts", import.meta.url)` for another module, or a
+ * path string (resolved against `process.cwd()`).
  */
 export type TestingFile = string | URL;
 
-/** Options shared by every `inferredCompletions` selector. */
-interface InferredCompletionsOptions {
-	/** Optional path to tsconfig.json (default: the nearest one above the file). */
-	project?: string;
-	/**
-	 * `inferredCompletions` always runs on TypeScript 7 and returns every
-	 * completion name, with no prefix filter or limit. (The MCP `completions`
-	 * tool and `typeprobe complete` use TypeScript 6 and return 50 by default.)
-	 */
-	backend?: "typescript7";
-	/** Which TypeScript 7 compiler to use; see `CompilerMode`. */
-	compiler?: CompilerMode;
-	/** See `InferredTypeOptions.timeout`. */
-	timeout?: number;
-	/**
-	 * Throw on selector keys this helper doesn't know, with the closest valid
-	 * key (default false: unknown keys are ignored). Tests usually run without
-	 * type checking, so this is what catches `includeDocs` for
-	 * `include_docs`.
-	 */
-	strict?: boolean;
+export interface BaseSelectorOptions {
+	/** Optional tsconfig.json path (defaults to nearest tsconfig.json). */
+	readonly project?: string;
+	/** Untruncated types by default so snapshots catch any nested drift. */
+	readonly full?: boolean;
+	/** Include JSDoc/TSDoc documentation. */
+	readonly includeDocs?: boolean;
+	/** Sort union members deterministically (null, undefined last). */
+	readonly sortUnions?: boolean;
 }
 
-export interface InferredCompletionsPosition
-	extends InferredCompletionsOptions {
-	/** Positive, 1-based source line. */
-	line: number;
-	/** Positive, 1-based cursor column: the cursor sits before this character. */
-	column: number;
-}
+export type TypeTarget =
+	| { readonly name: string; readonly line?: number }
+	| { readonly line: number; readonly column: number }
+	| { readonly line: number; readonly text: string; readonly occurrence?: number };
 
-export interface InferredCompletionsTextTarget
-	extends InferredCompletionsOptions {
-	/** Positive, 1-based source line. */
-	line: number;
-	/** Exact text on the line that places the cursor. */
-	text: string;
-	/** 1-based match of `text` on the line (default 1). */
-	occurrence?: number;
-	/**
-	 * Cursor placement relative to the match: `"end"` (default) puts it right
-	 * after the text, so `text: "user."` completes members and `text: '"'`
-	 * completes inside a string literal; `"start"` puts it before the text.
-	 */
-	cursor?: "start" | "end";
-}
+export type InferredTypeSelector = TypeTarget & BaseSelectorOptions;
 
 export type InferredCompletionsSelector =
-	| InferredCompletionsPosition
-	| InferredCompletionsTextTarget;
+	| {
+			readonly line: number;
+			readonly column: number;
+			readonly project?: string;
+	  }
+	| {
+			readonly line: number;
+			readonly text: string;
+			readonly occurrence?: number;
+			readonly cursor?: "start" | "end";
+			readonly project?: string;
+	  };
 
-/** Options shared by every `inferredType` and `inferredTypeInfo` selector. */
-export interface InferredTypeOptions
-	extends Omit<HoverOptions, "full" | "backend"> {
-	/**
-	 * Untruncated types, on by default so a change anywhere in a type fails
-	 * the snapshot. Pass `false` for editor-style truncation (`{ ...; }`).
-	 */
-	full?: boolean;
-	/**
-	 * `typeprobe/testing` defaults to `"typescript6"`. Both backends return
-	 * synchronously. (The MCP server defaults to TypeScript 7; the CLI and
-	 * library to TypeScript 6.)
-	 */
-	backend?: "typescript6" | "typescript7";
-	/**
-	 * Milliseconds a TypeScript 7 call may block before it throws (default
-	 * 60000, enough for a cold load of a large project). The compiler that
-	 * missed it is stopped and the next call starts a new one, so a hung
-	 * compiler fails one test instead of the whole run. A test runner's own
-	 * timeout cannot interrupt the call. Ignored on TypeScript 6.
-	 */
-	timeout?: number;
-	/**
-	 * Throw on selector keys this helper doesn't know, with the closest valid
-	 * key (default false: unknown keys are ignored). Tests usually run without
-	 * type checking, so this is what catches `includeDocs` for
-	 * `include_docs`.
-	 */
-	strict?: boolean;
-}
-
-export interface InferredTypeTarget extends InferredTypeOptions {
-	/** The declaration name whose inferred type should be captured. */
-	name: string;
-	/** 1-based line that picks among same-named declarations. */
-	line?: number;
-}
-
-export interface InferredTypePosition extends InferredTypeOptions {
-	/** Positive, 1-based source line. */
-	line: number;
-	/** Positive, 1-based source column. */
-	column: number;
-}
-
-export interface InferredTypeTextTarget extends InferredTypeOptions {
-	/** Positive, 1-based source line. */
-	line: number;
-	/** Exact text on the line; the type is read where the match starts. */
-	text: string;
-	/** 1-based match of `text` on the line (default 1). */
-	occurrence?: number;
-}
-
-export type InferredTypeSelector =
-	| InferredTypeTarget
-	| InferredTypePosition
-	| InferredTypeTextTarget;
-
-type TypeScript6InferredTypeSelector = InferredTypeSelector & {
-	backend?: "typescript6";
-};
-
-/**
- * One target of a batched `inferredTypeCost`: a selector's target keys,
- * without options.
- */
-export type InferredTypeCostTarget =
-	| { name: string; line?: number }
-	| { line: number; column: number }
-	| { line: number; text: string; occurrence?: number };
-
-/** Options of a batched `inferredTypeCost`. */
-interface InferredTypeCostBatchOptions {
-	/** Optional path to tsconfig.json (default: the nearest one above the file). */
-	project?: string;
-	/** Costs are counted on TypeScript 6 only. */
-	backend?: "typescript6";
-	/** Which TypeScript 6 compiler counts; see `CompilerMode`. */
-	compiler?: CompilerMode;
-	/** See `InferredTypeOptions.strict`; also checks each target's keys. */
-	strict?: boolean;
-}
-
-export interface InferredTypeCostNames extends InferredTypeCostBatchOptions {
-	/** Declaration names, each counted like `{ name }`. */
-	names: readonly string[];
-}
-
-export interface InferredTypeCostTargets extends InferredTypeCostBatchOptions {
-	/** Targets of any selector shape, counted in order. */
-	targets: readonly InferredTypeCostTarget[];
-}
-
-/** The selector of `inferredTypeIssues`: `inferredType`'s, and `rules`. */
 export type InferredTypeIssuesSelector = InferredTypeSelector & {
-	/** Which readability checks run (default: all of them). */
-	rules?: ReadabilityRules;
+	readonly rules?: ReadabilityRules;
 };
 
-/** The checks of `expectType`; at least one is required. */
+export type InferredTypeCostSelector =
+	| (TypeTarget & { readonly project?: string })
+	| { readonly names: readonly string[]; readonly project?: string }
+	| { readonly targets: readonly TypeTarget[]; readonly project?: string };
+
 export interface TypeExpectations {
-	/** The exact type text `inferredType` returns for the same selector. */
-	printed?: string;
-	/** Budget for the TypeScript 6 instantiation count (`inferredTypeCost`). */
-	maxInstantiations?: number;
-	/** Budget for the TypeScript 6 type count (`inferredTypeCost`). */
-	maxTypes?: number;
-	/**
-	 * Fail on readability issues in the printed type (see
-	 * `typeReadabilityIssues`): `true` for the default rules, or the
-	 * rules to use.
-	 */
-	readable?: boolean | ReadabilityRules;
+	readonly printed?: string;
+	readonly readable?: boolean | ReadabilityRules;
+	readonly noAny?: boolean;
+	readonly maxChars?: number;
+	readonly maxNodes?: number;
+	readonly maxDepth?: number;
+	readonly maxInstantiations?: number;
+	readonly maxTypes?: number;
 }
 
-/** The option `expectType` takes beyond `inferredType`'s. */
-export interface ExpectTypeOptions {
-	/**
-	 * Which TypeScript 6 counts the budgets; see `CompilerMode`. Defaults
-	 * to `compiler`, so set it to print on one compiler and count on
-	 * another: `backend: "typescript7"` and `costCompiler: "project"` print
-	 * on the bundled TypeScript 7 and count on the project's TypeScript 6.
-	 */
-	costCompiler?: CompilerMode;
+export type ExpectTypeSelector = InferredTypeSelector & TypeExpectations;
+
+export interface ExpectTypesSelector {
+	readonly types: readonly ExpectTypeSelector[];
+	readonly project?: string;
+	readonly full?: boolean;
+	readonly sortUnions?: boolean;
+	readonly readable?: boolean | ReadabilityRules;
+	readonly noAny?: boolean;
+	readonly maxInstantiations?: number;
+	readonly maxTypes?: number;
 }
 
-export type ExpectTypeSelector = InferredTypeSelector &
-	TypeExpectations &
-	ExpectTypeOptions;
-
-/**
- * What `expectType` checked, when every check passed. Its non-enumerable
- * `compiler` names the compiler that printed the type.
- */
 export interface ExpectedType {
-	/** The printed type. */
-	printed: string;
-	/**
-	 * The TypeScript 6 cost, when a budget was given; its non-enumerable
-	 * `compiler` names the compiler that counted.
-	 */
-	cost?: HoverCost;
+	readonly printed: string;
+	readonly metrics: TypeMetrics;
+	readonly cost?: TypeCost;
 }
 
-/**
- * The selector of `expectTypes`: the types, a budget for all of them
- * together, and options set once for every type.
- */
-export interface ExpectTypesSelector extends ExpectTypeOptions {
-	/**
-	 * One `expectType` selector per type, each with its own checks and
-	 * budgets. `project`, `compiler`, and `costCompiler` go on the group.
-	 */
-	types: readonly ExpectTypeSelector[];
-	/** Budget for the instantiations of all the types together. */
-	maxInstantiations?: number;
-	/** Budget for the types created for all the types together. */
-	maxTypes?: number;
-	/** See `InferredTypeOptions`; applies to every type. */
-	project?: string;
-	/** See `InferredTypeOptions`; applies to every type. */
-	compiler?: CompilerMode;
-	/** Default for every type, which a type's own value overrides. */
-	backend?: "typescript6" | "typescript7";
-	/** Default for every type, which a type's own value overrides. */
-	full?: boolean;
-	/** Default for every type, which a type's own value overrides. */
-	sort_unions?: boolean;
-	/** Default for every type, which a type's own value overrides. */
-	readable?: boolean | ReadabilityRules;
-	/** Default for every type, which a type's own value overrides. */
-	timeout?: number;
-	/** See `InferredTypeOptions.strict`; also checks every type's keys. */
-	strict?: boolean;
-}
-
-/** What `expectTypes` checked, when every check passed. */
 export interface ExpectedTypes {
-	/**
-	 * What each type's checks returned, in order. With a group budget,
-	 * every one has its own `cost`, counted alone.
-	 */
-	types: ExpectedType[];
-	/** The cost of all the types together, when the group has a budget. */
-	cost?: HoverCost;
+	readonly types: ExpectedType[];
+	readonly cost?: TypeCost;
 }
 
-/** One failed `expectType` or `expectTypes` check. */
 export interface TypeExpectationFailure {
-	check: keyof TypeExpectations;
-	/**
-	 * In `expectTypes`, the failed type's index in `types`; absent for the
-	 * group budget.
-	 */
-	index?: number;
-	message: string;
+	readonly check: string;
+	readonly index?: number;
+	readonly message: string;
 }
 
 /**
- * Thrown by `expectType` and `expectTypes`, listing every check that
- * failed. When exactly one printed text differs, `actual` and `expected`
- * hold it, so Vitest and Jest show their diff as well.
+ * Thrown by `expectType` and `expectTypes`, listing every failed check.
+ * When a single printed type mismatches, sets `actual`, `expected`, and
+ * `showDiff` so test runners display a diff automatically.
  */
 export class TypeExpectationError extends Error {
-	readonly failures: TypeExpectationFailure[];
+	readonly failures: readonly TypeExpectationFailure[];
 	readonly actual?: string;
 	readonly expected?: string;
 	readonly showDiff?: boolean;
 
 	constructor(
 		message: string,
-		failures: TypeExpectationFailure[],
-		text?: { actual: string; expected: string },
+		failures: readonly TypeExpectationFailure[],
+		diff?: { readonly actual: string; readonly expected: string },
 	) {
 		super(message);
 		this.name = "TypeExpectationError";
 		this.failures = failures;
-		if (text) {
-			this.actual = text.actual;
-			this.expected = text.expected;
+		if (diff) {
+			this.actual = diff.actual;
+			this.expected = diff.expected;
 			this.showDiff = true;
 		}
 	}
 }
 
-type Target =
-	| { kind: "name"; name: string; line?: number }
-	| { kind: "position"; line: number; column: number };
+// Lazy shared TS7 service whose idle processes are unref'd automatically
+let sharedService: TypeprobeShape | undefined;
 
-interface Request {
-	helper: string;
-	input: TestingFile;
-	file: string;
-	backend: "typescript6" | "typescript7";
-	/** Milliseconds a TypeScript 7 call may block. */
-	timeout: number;
+function getSharedService(): TypeprobeShape {
+	if (!sharedService) {
+		sharedService = makeTypeprobeService().service;
+	}
+	return sharedService;
 }
 
-/**
- * Return every completion name TypeScript 7 offers at a cursor, sorted the
- * way the compiler returns them, with no prefix filter or limit, so a
- * snapshot catches any added or removed entry.
- *
- * @example
- * ```ts
- * expect(
- *   inferredCompletions(import.meta.url, { line: 12, text: 'drink("' }),
- * ).toMatchInlineSnapshot();
- * ```
- *
- * Synchronous: the call blocks until TypeScript 7 answers (see `timeout`).
- */
-export function inferredCompletions(
-	file: TestingFile,
-	selector: InferredCompletionsSelector,
-): string[];
-export function inferredCompletions(
-	file: TestingFile,
-	selector: InferredCompletionsSelector,
-	...extra: unknown[]
-): string[] {
-	const request = createRequest("inferredCompletions", file, selector, extra);
-	if (request.backend !== "typescript7") {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`inferredCompletions only supports backend "typescript7", got ${JSON.stringify(selector.backend)}.`,
-			"Omit backend; inferredCompletions always uses TypeScript 7.",
+function resolveFile(file: TestingFile): string {
+	if (file instanceof URL) return fileURLToPath(file);
+	if (file.startsWith("file:")) return fileURLToPath(file);
+	return path.resolve(process.cwd(), file);
+}
+
+function readSourceText(absFile: string): string {
+	if (!fs.existsSync(absFile)) {
+		throw new FileNotFoundError({
+			file: absFile,
+			message: `File not found: ${absFile}`,
+			hint: 'Pass import.meta.url or new URL("./file.ts", import.meta.url) to resolve relative to the test file.',
+		});
+	}
+	return fs.readFileSync(absFile, "utf8");
+}
+
+function toParsedTarget(absFile: string, target: TypeTarget): ParsedTarget {
+	if ("name" in target) {
+		return {
+			kind: "name",
+			file: absFile,
+			name: target.name,
+			...(target.line !== undefined ? { line: target.line } : {}),
+		};
+	}
+	if ("column" in target) {
+		return { kind: "position", file: absFile, line: target.line, column: target.column };
+	}
+	if ("text" in target) {
+		const text = readSourceText(absFile);
+		const column = resolveTextColumn(
+			text,
+			{ line: target.line, text: target.text, occurrence: target.occurrence },
+			absFile,
 		);
+		return { kind: "position", file: absFile, line: target.line, column };
 	}
-	try {
-		const target = resolveTarget(request, selector, "end");
-		if (target.kind === "name") {
-			throw invalidSelector(request.helper);
-		}
-		return callNative(
-			"completionNames",
-			[
-				request.file,
-				target.line,
-				target.column,
-				{
-					project: projectPath(selector.project),
-					compiler: compilerMode(selector.compiler),
-				},
-			],
-			request.timeout,
-		);
-	} catch (error) {
-		throw explain(error, request, selector);
-	}
-}
-
-/**
- * The printed type of a target, for a snapshot matcher. Untruncated unless
- * `full: false`. Synchronous on both backends: TypeScript 6 by default, or
- * TypeScript 7 with `backend: "typescript7"`, which blocks until the
- * compiler answers (see `timeout`).
- *
- * Options go in the selector, e.g. `{ name: "result", backend: "typescript7" }`;
- * a third argument throws. Unknown keys are ignored unless `strict: true`.
- *
- * @example
- * ```ts
- * expect(
- *   inferredType(import.meta.url, { name: "result" }),
- * ).toMatchInlineSnapshot(`"Result<string>"`);
- * ```
- */
-export function inferredType(
-	file: TestingFile,
-	selector: InferredTypeSelector,
-): string;
-export function inferredType(
-	file: TestingFile,
-	selector: InferredTypeSelector,
-	...extra: unknown[]
-): string {
-	return inferredTypeInfoImpl("inferredType", file, selector, extra)
-		.signature;
-}
-
-/**
- * The full hover result (name, kind, return type, docs, cost) for the same
- * selector as `inferredType`. Synchronous on both backends.
- */
-export function inferredTypeInfo(
-	file: TestingFile,
-	selector: InferredTypeSelector,
-): HoverResult;
-export function inferredTypeInfo(
-	file: TestingFile,
-	selector: InferredTypeSelector,
-	...extra: unknown[]
-): HoverResult {
-	return inferredTypeInfoImpl("inferredTypeInfo", file, selector, extra);
-}
-
-/**
- * Count the checker work behind a type, for a test that keeps it within a
- * budget. The counts come from a fresh TypeScript 6 checker (see
- * `HoverCost`), so they are the same on every run, in any test order, and
- * change only when the code, the compiler options, or the TypeScript
- * version does. Synchronous; TypeScript 6 only. Takes the same selector
- * as `inferredType`, `strict` included; a third argument throws.
- *
- * Pass `{ names: [...] }` for a record of costs by name, or
- * `{ targets: [...] }` for an array of costs in order, from one load of the
- * file. Every count still gets a fresh checker, so a batch counts exactly
- * what single calls do. `compiler` picks the TypeScript 6 that counts (see
- * `CompilerMode`); each cost names it in its non-enumerable `compiler`.
- *
- * @example
- * ```ts
- * expect(
- *   inferredTypeCost(import.meta.url, { name: "userSchema" }).instantiations,
- * ).toBeLessThan(2_000);
- * const costs = inferredTypeCost(import.meta.url, { names: ["a", "b"] });
- * expect(costs.a.instantiations).toBeLessThan(500);
- * ```
- */
-export function inferredTypeCost(
-	file: TestingFile,
-	selector: InferredTypeCostNames,
-): Record<string, HoverCost>;
-export function inferredTypeCost(
-	file: TestingFile,
-	selector: InferredTypeCostTargets,
-): HoverCost[];
-export function inferredTypeCost(
-	file: TestingFile,
-	selector: TypeScript6InferredTypeSelector,
-): HoverCost;
-export function inferredTypeCost(
-	file: TestingFile,
-	selector:
-		| TypeScript6InferredTypeSelector
-		| InferredTypeCostNames
-		| InferredTypeCostTargets,
-	...extra: unknown[]
-): HoverCost | HoverCost[] | Record<string, HoverCost> {
-	const helper = "inferredTypeCost";
-	if (
-		typeof selector === "object" &&
-		selector &&
-		"costCompiler" in selector
-	) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} only counts, so it takes compiler, not costCompiler.`,
-			"Rename costCompiler to compiler: it picks the TypeScript 6 that counts.",
-		);
-	}
-	const request = createRequest(helper, file, selector, extra);
-	if (request.backend === "typescript7") {
-		throw costNeedsTypeScript6(helper);
-	}
-	const { names, targets, strict } = selector as {
-		names?: unknown;
-		targets?: unknown;
-		strict?: boolean;
-	};
-	const on = selector as { project?: string; compiler?: CompilerMode };
-	if (names === undefined && targets === undefined) {
-		return countCosts(request, on, false, [selector])[0] as HoverCost;
-	}
-	const single = ["name", "line", "column", "text", "occurrence"].filter(
-		(key) => key in selector,
-	);
-	const list = names ?? targets;
-	if (
-		(names !== undefined && targets !== undefined) ||
-		single.length > 0 ||
-		!Array.isArray(list)
-	) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} needs exactly one of a target, names, or targets${single.length > 0 ? `, got ${[...single, names === undefined ? "targets" : "names"].join(" and ")}` : ""}.`,
-			'Pass { names: ["a", "b"] } for costs by name, or { targets: [{ name: "a" }, { line: 3, text: "b" }] } for costs in order.',
-		);
-	}
-	if (names === undefined) {
-		return countCosts(request, on, strict === true, list);
-	}
-	const invalid = list.find((name) => typeof name !== "string");
-	if (invalid !== undefined) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} needs names as strings, got ${JSON.stringify(invalid)}.`,
-			"Pass declaration names, or use targets for other selector shapes.",
-		);
-	}
-	const costs = countCosts(
-		request,
-		on,
-		false,
-		list.map((name: string) => ({ name })),
-	);
-	return Object.fromEntries(
-		list.map((name: string, index) => [name, costs[index] as HoverCost]),
-	);
-}
-
-/**
- * Every readability issue in the printed type of a target: what
- * `typeReadabilityIssues` finds in `inferredType`'s text for the same
- * selector (on either backend; `sort_unions` and `full` apply). An empty
- * array means the type reads as it should.
- *
- * @example
- * ```ts
- * expect(inferredTypeIssues(import.meta.url, { name: "user" })).toEqual([]);
- * ```
- */
-export function inferredTypeIssues(
-	file: TestingFile,
-	selector: InferredTypeIssuesSelector,
-): ReadabilityIssue[];
-export function inferredTypeIssues(
-	file: TestingFile,
-	selector: InferredTypeIssuesSelector,
-	...extra: unknown[]
-): ReadabilityIssue[] {
-	const helper = "inferredTypeIssues";
-	createRequest(helper, file, selector, extra);
-	const { rules, ...rest } = selector;
-	const checked = readabilityRules(helper, "rules", rules ?? true);
-	const { signature } = inferredTypeInfoImpl(helper, file, rest, []);
-	return typeReadabilityIssues(signature, checked);
-}
-
-/**
- * Assert a target's printed type, cost budget and readability in one
- * call. Throws a `TypeExpectationError` that lists every failed check,
- * with the expected and actual text, the count and its budget, and each
- * readability issue; returns what it checked when all of them pass. It
- * only throws, so it works in any test runner.
- *
- * The text comes from the selector's backend and `compiler`, exactly as
- * `inferredType` returns it (`sort_unions` and `full` apply). Costs are
- * always counted on TypeScript 6, also with `backend: "typescript7"`:
- * TypeScript 7 reports no counts. `costCompiler` picks the TypeScript 6
- * that counts, and defaults to `compiler`; with `backend: "typescript7"`,
- * a `compiler: "project"` counts on the project's TypeScript 6 when it has
- * one and on the bundled one otherwise. A failed budget names the
- * compilers that counted and printed. Synchronous on both backends; a
- * third argument throws.
- *
- * @example
- * ```ts
- * expectType(import.meta.url, {
- *   name: "user",
- *   printed: "{ id: string; name: string; }",
- *   maxInstantiations: 500,
- *   readable: true,
- * });
- * ```
- */
-export function expectType(
-	file: TestingFile,
-	selector: ExpectTypeSelector,
-): ExpectedType;
-export function expectType(
-	file: TestingFile,
-	selector: ExpectTypeSelector,
-	...extra: unknown[]
-): ExpectedType {
-	const checked = checkType("expectType", file, selector, extra, false);
-	const { failures } = checked;
-	if (failures.length > 0) {
-		const header = `expectType failed ${plural(failures.length, "check")} for ${describeTarget(selector)} at ${checked.where}:`;
-		throw expectationError([header, ...bullets(failures)], failures, [
-			checked,
-		]);
-	}
-	return expectedType(checked, checked.cost);
-}
-
-/**
- * Assert several targets of one file, each like `expectType`, and a
- * budget for all of them together, in one call that throws one
- * `TypeExpectationError` listing every failed check.
- *
- * The group's `maxInstantiations` and `maxTypes` count one fresh
- * TypeScript 6 checker resolving every type in turn, so work the types
- * share (a schema they all reach, a generic instantiated the same way) is
- * counted once, as a check of the whole file counts it. That total is the
- * same in any order of `types`. Each type's own budgets still count it
- * alone, and a failed group budget lists every type's count alone, which
- * add up to more than the total. Options set on the group apply to every
- * type; `project`, `compiler`, and `costCompiler` can only be set there,
- * since the total is counted on one program. Synchronous; a third
- * argument throws.
- *
- * @example
- * ```ts
- * expectTypes(import.meta.url, {
- *   types: [
- *     { name: "userSchema", maxInstantiations: 3_000 },
- *     { name: "User", printed: "{ id: string; name: string; }" },
- *   ],
- *   maxInstantiations: 5_000,
- * });
- * ```
- */
-export function expectTypes(
-	file: TestingFile,
-	selector: ExpectTypesSelector,
-): ExpectedTypes;
-export function expectTypes(
-	file: TestingFile,
-	selector: ExpectTypesSelector,
-	...extra: unknown[]
-): ExpectedTypes {
-	const helper = "expectTypes";
-	const request = createRequest(helper, file, selector, extra);
-	const { types, maxInstantiations, maxTypes, project, compiler, strict } =
-		selector;
-	if (!Array.isArray(types) || types.length === 0) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} needs types as a non-empty array of expectType selectors, got ${JSON.stringify(types)}.`,
-			'Pass { types: [{ name: "a", printed: "string" }, { name: "b" }], maxInstantiations: 5_000 }.',
-		);
-	}
-	assertBudget(helper, "maxInstantiations", maxInstantiations);
-	assertBudget(helper, "maxTypes", maxTypes);
-	assertCompilerMode(helper, "costCompiler", selector.costCompiler);
-	const grouped = maxInstantiations !== undefined || maxTypes !== undefined;
-	const defaults = Object.fromEntries(
-		Object.entries(selector).filter(([key]) =>
-			ROW_DEFAULT_KEYS.includes(key),
-		),
-	);
-	const rows = types.map((row: unknown, index) => {
-		const label = `${helper} types[${index}]`;
-		if (typeof row !== "object" || row === null || Array.isArray(row)) {
-			throw testingError(
-				"INVALID_ARGUMENT",
-				`${label} needs an expectType selector object, got ${JSON.stringify(row)}.`,
-				SELECTOR_SHAPES,
-			);
-		}
-		const fixed = GROUP_ONLY_KEYS.find((key) => key in row);
-		if (fixed) {
-			throw testingError(
-				"INVALID_ARGUMENT",
-				`${label} sets ${fixed}, which ${helper} takes once, for every type.`,
-				`Move ${fixed} next to types: the group budget counts every type on one program.`,
-			);
-		}
-		return { ...defaults, ...row } as ExpectTypeSelector;
+	throw new TargetParseError({
+		input: JSON.stringify(target),
+		message: "Invalid type target selector.",
+		hint: "Pass { name, line? }, { line, text, occurrence? }, or { line, column }.",
 	});
-	// One TypeScript 6 counts every type, so the default for a TypeScript 7
-	// type applies to all of them (see expectType).
-	const costCompiler =
-		selector.costCompiler ??
-		(compilerMode(compiler) === "project" &&
-		rows.some((row) => (row.backend ?? request.backend) === "typescript7")
-			? "auto"
-			: undefined);
-	const shared = Object.fromEntries(
-		Object.entries({ project, compiler, costCompiler, strict }).filter(
-			([, value]) => value !== undefined,
-		),
-	);
-	const checked = rows.map((row, index) =>
-		checkType(
-			`${helper} types[${index}]`,
-			file,
-			{ ...row, ...shared },
-			[],
-			grouped,
-		),
-	);
+}
 
-	const failures: TypeExpectationFailure[] = [];
-	const lines: string[] = [];
-	checked.forEach((type, index) => {
-		if (type.failures.length === 0) return;
-		const row = rows[index] as ExpectTypeSelector;
-		lines.push(
-			`- types[${index}], ${describeTarget(row)} at ${type.where}:`,
-		);
-		for (const failure of type.failures) {
-			failures.push({ ...failure, index });
-		}
-		lines.push(
-			...bullets(type.failures)
-				.join("\n")
-				.split("\n")
-				.map((line) => `  ${line}`),
-		);
-	});
-	const typeFailures = failures.length;
-
-	let cost: HoverCost | undefined;
-	let alone: HoverCost[] | undefined;
-	if (grouped) {
-		const on = { project, compiler: costCompiler ?? compiler };
-		alone = countCosts(request, on, false, rows);
-		cost = countCombinedCost(request, on, rows);
-		const note = compilersNote(
-			cost,
-			checked.map((type) => type.result),
-		);
-		for (const [check, budget, unit] of [
-			["maxInstantiations", maxInstantiations, "instantiations"],
-			["maxTypes", maxTypes, "types"],
-		] as const) {
-			const count = cost[unit];
-			if (budget === undefined || count <= budget) continue;
-			const each = alone.map((own) => own[unit]);
-			const message = [
-				`${count} ${unit} for the ${types.length} types together, over the budget of ${budget} by ${count - budget} (${note}).`,
-				`Each alone (${each.reduce((sum, value) => sum + value, 0)} in all, with the work they share in each):`,
-				...rows.map(
-					(row, index) =>
-						`  types[${index}], ${describeTarget(row)}: ${each[index]}`,
-				),
-			].join("\n");
-			failures.push({ check, message });
-			lines.push(`- group ${check}: ${message.replaceAll("\n", "\n  ")}`);
-		}
+function describeTarget(target: TypeTarget): string {
+	if ("name" in target) {
+		return target.line !== undefined
+			? `"${target.name}" (line ${target.line})`
+			: `"${target.name}"`;
 	}
-
-	if (failures.length > 0) {
-		const typesFailed = new Set(
-			failures.flatMap((failure) =>
-				failure.index === undefined ? [] : [failure.index],
-			),
-		).size;
-		const parts = [
-			typesFailed > 0
-				? `${typesFailed} of ${plural(types.length, "type")}`
-				: undefined,
-			failures.length > typeFailures ? "the group budget" : undefined,
-		].filter((part) => part !== undefined);
-		const where =
-			path.relative(process.cwd(), request.file) || request.file;
-		const header = `expectTypes failed ${plural(failures.length, "check")} in ${where}, for ${parts.join(" and ")}:`;
-		throw expectationError([header, ...lines], failures, checked);
-	}
-	return cost
-		? {
-				types: checked.map((type, index) =>
-					expectedType(type, alone?.[index]),
-				),
-				cost,
-			}
-		: { types: checked.map((type) => expectedType(type, type.cost)) };
+	if ("text" in target) return `${JSON.stringify(target.text)} on line ${target.line}`;
+	return `line ${target.line}, column ${target.column}`;
 }
 
-/** One `expectType`'s lookups and checks, before anything is thrown. */
-interface CheckedType {
-	result: HoverResult;
-	where: string;
-	cost?: HoverCost;
-	failures: TypeExpectationFailure[];
-	/** The text, when `printed` failed. */
-	text?: { actual: string; expected: string };
-}
-
-/**
- * Run `expectType`'s checks for `selector`, collecting what failed. In a
- * group (`grouped`), a type may check nothing of its own.
- */
-function checkType(
-	helper: string,
-	file: TestingFile,
-	selector: ExpectTypeSelector,
-	extra: unknown[],
-	grouped: boolean,
-): CheckedType {
-	const request = createRequest(helper, file, selector, extra);
-	const {
-		printed,
-		maxInstantiations,
-		maxTypes,
-		readable,
-		costCompiler,
-		...rest
-	} = selector;
-	if (printed !== undefined && typeof printed !== "string") {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} needs printed as a string, got ${JSON.stringify(printed)}.`,
-			'Pass the type text inferredType returns, e.g. printed: "{ id: string; }".',
-		);
-	}
-	assertBudget(helper, "maxInstantiations", maxInstantiations);
-	assertBudget(helper, "maxTypes", maxTypes);
-	assertCompilerMode(helper, "costCompiler", costCompiler);
-	const rules =
-		readable === undefined || readable === false
-			? undefined
-			: readabilityRules(helper, "readable", readable);
-	const budgeted = maxInstantiations !== undefined || maxTypes !== undefined;
-	if (!grouped && printed === undefined && !budgeted && rules === undefined) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} got nothing to check.`,
-			"Pass at least one of printed, maxInstantiations, maxTypes, or readable: true.",
-		);
-	}
-
-	const result = inferredTypeInfoImpl(helper, file, rest, []);
-	const actual = result.signature;
-	// TypeScript 7 counts nothing, so its project compiler can't either:
-	// the project's TypeScript 6 counts when it has one, else the bundled.
-	const counting =
-		costCompiler ??
-		(request.backend === "typescript7" &&
-		compilerMode(rest.compiler) === "project"
-			? "auto"
-			: rest.compiler);
-	const cost = budgeted
-		? (countCosts(
-				request,
-				{ project: rest.project, compiler: counting },
-				false,
-				[rest],
-			)[0] as HoverCost)
-		: undefined;
-
-	const failures: TypeExpectationFailure[] = [];
-	if (printed !== undefined && actual !== printed) {
-		failures.push({ check: "printed", message: textDiff(printed, actual) });
-	}
-	for (const [check, budget, count, unit] of [
-		[
-			"maxInstantiations",
-			maxInstantiations,
-			cost?.instantiations,
-			"instantiations",
-		],
-		["maxTypes", maxTypes, cost?.types, "types"],
-	] as const) {
-		if (budget !== undefined && count !== undefined && count > budget) {
-			failures.push({
-				check,
-				message: `${count} ${unit}, over the budget of ${budget} by ${count - budget} (${compilersNote(cost, [result])}).`,
-			});
-		}
-	}
-	if (rules !== undefined) {
-		const issues = typeReadabilityIssues(actual, rules);
-		if (issues.length > 0) {
-			failures.push({
-				check: "readable",
-				message: [
-					`${plural(issues.length, "readability issue")}${printed === undefined || actual === printed ? ` in ${actual}` : ""}:`,
-					...issues.map(
-						(issue) => `  ${issue.rule}: ${issue.message}`,
-					),
-				].join("\n"),
-			});
-		}
-	}
-	const where = `${path.relative(process.cwd(), request.file) || request.file}:${result.line}:${result.column}`;
-	const text =
-		printed !== undefined && actual !== printed
-			? { actual, expected: printed }
-			: undefined;
-	return { result, where, cost, failures, text };
-}
-
-/** What a passing `expectType` returns, naming the compiler that printed. */
-function expectedType(
-	checked: CheckedType,
-	cost: HoverCost | undefined,
-): ExpectedType {
-	const printed = checked.result.signature;
-	const expected: ExpectedType = cost ? { printed, cost } : { printed };
-	const printer = (checked.result as { compiler?: CompilerInfo }).compiler;
-	return printer ? withCompilerInfo(expected, printer) : expected;
-}
-
-/** The error for `failures`; a test runner diffs the text when one differs. */
-function expectationError(
-	lines: string[],
-	failures: TypeExpectationFailure[],
-	checked: readonly CheckedType[],
-): TypeExpectationError {
-	const texts = checked.flatMap((type) => (type.text ? [type.text] : []));
-	return new TypeExpectationError(
-		lines.join("\n"),
-		failures,
-		texts.length === 1 ? texts[0] : undefined,
-	);
-}
-
-function bullets(failures: TypeExpectationFailure[]): string[] {
-	return failures.map(
-		(failure) =>
-			`- ${failure.check}: ${failure.message.replaceAll("\n", "\n  ")}`,
-	);
-}
-
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
-/** Which compilers counted a cost and printed the types it budgets. */
-function compilersNote(
-	cost: HoverCost | undefined,
-	results: readonly HoverResult[],
-): string {
-	const name = (info: CompilerInfo | undefined) =>
-		info && `${info.name} ${info.version}, ${info.source}`;
-	const counted =
-		name((cost as { compiler?: CompilerInfo } | undefined)?.compiler) ??
-		"TypeScript 6";
-	const printers = [
-		...new Set(
-			results.flatMap((result) => {
-				const printer = name(
-					(result as { compiler?: CompilerInfo }).compiler,
-				);
-				return printer ? [printer] : [];
-			}),
-		),
-	];
-	if (printers.length === 0) return `counted on ${counted}`;
-	if (printers.length === 1 && printers[0] === counted) {
-		return `counted and printed on ${counted}`;
-	}
-	return `counted on ${counted}; printed on ${printers.join(" and ")}`;
-}
-
-/**
- * Stop the TypeScript 7 compilers the testing helpers share. Optional: idle
- * sessions don't keep the process alive. If you call it, call it once per
- * run after the last test (under `bun test`, `afterAll` in a `--preload`
- * file), not per test file: the next TypeScript 7 call starts a new
- * compiler and loads the project again. TypeScript 6 programs stay loaded.
- * The compilers are stopped before it returns; the promise settles once
- * their worker thread exits, so awaiting it is optional.
- */
-export function closeTestingSessions(): Promise<void> {
-	return closeNative();
-}
-
-function inferredTypeInfoImpl(
-	helper: string,
-	file: TestingFile,
-	selector: InferredTypeSelector,
-	extra: unknown[],
-): HoverResult {
-	const request = createRequest(helper, file, selector, extra);
-	if (request.backend === "typescript7") {
-		if (selector.include_cost) throw costNeedsTypeScript6(helper);
-		try {
-			const target = resolveTarget(request, selector, "start");
-			const options = {
-				...hoverOptions(selector),
-				project: projectPath(selector.project),
-				// Resolved here: the worker sees the environment it started with.
-				compiler: compilerMode(selector.compiler),
-			};
-			return target.kind === "name"
-				? callNative(
-						"typeInfoByName",
-						[
-							request.file,
-							target.name,
-							{ ...options, line: target.line },
-						],
-						request.timeout,
-					)
-				: callNative(
-						"typeInfo",
-						[request.file, target.line, target.column, options],
-						request.timeout,
-					);
-		} catch (error) {
-			throw explain(error, request, selector);
-		}
-	}
-
-	try {
-		const target = resolveTarget(request, selector, "start");
-		const options = hoverOptions(selector);
-		return target.kind === "name"
-			? hover(request.file, target.name, {
-					...options,
-					line: target.line,
-				})
-			: hover(request.file, target.line, target.column, options);
-	} catch (error) {
-		throw explain(error, request, selector);
-	}
-}
-
-/**
- * The TypeScript 6 cost of each selector-shaped item, from one load of
- * the file, on the compiler `options.compiler` selects; each cost names
- * it in its non-enumerable `compiler`. With `strict`, an item's keys must
- * be target keys.
- */
-function countCosts(
-	request: Request,
-	options: { project?: string; compiler?: CompilerMode },
-	strict: boolean,
-	items: readonly unknown[],
-): HoverCost[] {
-	const targets: CostTarget[] = items.map((item) => {
-		if (typeof item !== "object" || item === null) {
-			throw testingError(
-				"INVALID_ARGUMENT",
-				`${request.helper} needs each target as an object, got ${JSON.stringify(item)}.`,
-				SELECTOR_SHAPES,
-			);
-		}
-		if (strict) assertKnownKeys(request.helper, item, TARGET_KEYS);
-		try {
-			const target = resolveTarget(request, item, "start");
-			return target.kind === "name"
-				? { name: target.name, line: target.line }
-				: { line: target.line, column: target.column };
-		} catch (error) {
-			throw explain(error, request, item);
-		}
-	});
-	const { project } = options;
-	try {
-		const compiler = resolveTypeScript6(
-			compilerMode(options.compiler),
-			compilerDirectory(request.file, project),
-		);
-		return withTypeScript(compiler.ts, () =>
-			measureTargetCosts(request.file, targets, project),
-		).map((cost) => withCompilerInfo(cost, compiler.info));
-	} catch (error) {
-		const { index } = error as { index?: number };
-		throw explain(
-			error,
-			request,
-			(index !== undefined && items[index]) || {},
-		);
-	}
-}
-
-/**
- * The TypeScript 6 cost of every item together, from one fresh checker
- * (see `measureCombinedCost`), on the compiler `options.compiler` selects.
- */
-function countCombinedCost(
-	request: Request,
-	options: { project?: string; compiler?: CompilerMode },
-	items: readonly object[],
-): HoverCost {
-	const targets: CostTarget[] = items.map((item) => {
-		const target = resolveTarget(request, item, "start");
-		return target.kind === "name"
-			? { name: target.name, line: target.line }
-			: { line: target.line, column: target.column };
-	});
-	const { project } = options;
-	const compiler = resolveTypeScript6(
-		compilerMode(options.compiler),
-		compilerDirectory(request.file, project),
-	);
-	return withCompilerInfo(
-		withTypeScript(compiler.ts, () =>
-			measureCombinedCost(request.file, targets, project),
-		),
-		compiler.info,
-	);
-}
-
-function assertCompilerMode(
-	helper: string,
-	field: string,
-	value: unknown,
-): void {
-	if (value === undefined || COMPILER_MODES.includes(value as CompilerMode)) {
-		return;
-	}
-	throw testingError(
-		"INVALID_ARGUMENT",
-		`${helper} got unknown ${field} ${JSON.stringify(value)}.`,
-		'Use "bundled" (typeprobe\'s own TypeScript), "project" (the project\'s), or "auto" (the project\'s when it has a supported one).',
-	);
-}
-
-function assertBudget(helper: string, field: string, value: unknown): void {
-	if (
-		value === undefined ||
-		(typeof value === "number" && value >= 0 && Number.isFinite(value))
-	) {
-		return;
-	}
-	throw testingError(
-		"INVALID_ARGUMENT",
-		`${helper} needs ${field} as a non-negative number, got ${JSON.stringify(value)}.`,
-		`Pass the largest count the test allows, e.g. ${field}: 5_000.`,
-	);
-}
-
-/** `true` or a rules object, checked; tests run without type checking. */
-function readabilityRules(
-	helper: string,
-	field: string,
-	value: unknown,
-): ReadabilityRules {
-	if (value === true) return {};
-	const isStrings = (list: unknown) =>
-		Array.isArray(list) && list.every((entry) => typeof entry === "string");
-	const rules = value as Record<string, unknown>;
-	const valid =
-		typeof value === "object" &&
-		value !== null &&
-		!Array.isArray(value) &&
-		Object.keys(rules).every((key) => RULE_KEYS.includes(key)) &&
-		(rules.utilityTypes === undefined ||
-			rules.utilityTypes === false ||
-			isStrings(rules.utilityTypes)) &&
-		(rules.allow === undefined || isStrings(rules.allow)) &&
-		["objectIntersections", "truncation"].every(
-			(key) =>
-				rules[key] === undefined || typeof rules[key] === "boolean",
-		);
-	if (valid) return rules as ReadabilityRules;
-	throw testingError(
-		"INVALID_ARGUMENT",
-		`${helper} got invalid ${field} ${JSON.stringify(value)}.`,
-		`Pass ${field === "readable" ? "true, or " : ""}{ utilityTypes?: string[] | false, objectIntersections?: boolean, truncation?: boolean, allow?: string[] }.`,
-	);
-}
-
-const RULE_KEYS = [
-	"utilityTypes",
-	"objectIntersections",
-	"truncation",
-	"allow",
-];
-
-/** Expected and actual text, with a caret under the first difference. */
 function textDiff(expected: string, actual: string): string {
 	let at = 0;
 	while (at < expected.length && expected[at] === actual[at]) at++;
 	return [
-		`the type differs at character ${at + 1}.`,
+		`type differs at character ${at + 1}.`,
 		`  expected: ${expected}`,
 		`  actual:   ${actual}`,
 		`            ${" ".repeat(at)}^`,
 	].join("\n");
 }
 
-function describeTarget(selector: object): string {
-	const { name, line, column, text } = selector as {
-		name?: string;
-		line?: number;
-		column?: number;
-		text?: string;
-	};
-	if (name !== undefined) {
-		return line === undefined ? `"${name}"` : `"${name}" (line ${line})`;
-	}
-	return text !== undefined
-		? `${JSON.stringify(text)} on line ${line}`
-		: `line ${line}, column ${column}`;
+/** Return the printed inferred type of a target (untruncated by default). */
+export async function inferredType(
+	file: TestingFile,
+	selector: InferredTypeSelector,
+): Promise<string> {
+	const info = await inferredTypeInfo(file, selector);
+	return info.signature;
 }
 
-const COMPLETIONS_SELECTOR_KEYS = [
-	"line",
-	"column",
-	"text",
-	"occurrence",
-	"cursor",
-	"project",
-	"compiler",
-	"backend",
-	"timeout",
-	"strict",
-];
-
-/** `cursor` stays accepted: it has always worked with `text` at runtime. */
-const TYPE_SELECTOR_KEYS = [
-	"name",
-	"line",
-	"column",
-	"text",
-	"occurrence",
-	"cursor",
-	"project",
-	"compiler",
-	"full",
-	"include_docs",
-	"include_cost",
-	"sort_unions",
-	"include_timing",
-	"backend",
-	"timeout",
-	"strict",
-];
-
-/** The keys each helper takes beyond TYPE_SELECTOR_KEYS. */
-const EXTRA_SELECTOR_KEYS: Record<string, string[]> = {
-	inferredTypeCost: ["names", "targets"],
-	inferredTypeIssues: ["rules"],
-	expectType: [
-		"printed",
-		"maxInstantiations",
-		"maxTypes",
-		"readable",
-		"costCompiler",
-	],
-};
-
-/** The keys of `expectTypes` (see ExpectTypesSelector). */
-const EXPECT_TYPES_KEYS = [
-	"types",
-	"maxInstantiations",
-	"maxTypes",
-	"project",
-	"compiler",
-	"costCompiler",
-	"backend",
-	"full",
-	"sort_unions",
-	"readable",
-	"timeout",
-	"strict",
-];
-
-/** `expectTypes` options that only the group takes. */
-const GROUP_ONLY_KEYS = ["project", "compiler", "costCompiler"];
-
-/** `expectTypes` options that are defaults for every type. */
-const ROW_DEFAULT_KEYS = [
-	"backend",
-	"full",
-	"sort_unions",
-	"readable",
-	"timeout",
-];
-
-/** The keys of one target in a batched inferredTypeCost. */
-const TARGET_KEYS = ["name", "line", "column", "text", "occurrence"];
-
-/** The keys of a batched inferredTypeCost (see InferredTypeCostNames). */
-const BATCH_SELECTOR_KEYS = [
-	"names",
-	"targets",
-	"project",
-	"compiler",
-	"backend",
-	"strict",
-];
-
-/** A selector example that shows options sitting next to the target. */
-function selectorExample(helper: string): string {
-	if (helper === "inferredCompletions") {
-		return `${helper}(file, { line: 3, text: "user.", project: "./tsconfig.json" })`;
-	}
-	if (helper === "expectType") {
-		return `${helper}(file, { name: "result", printed: "string", maxInstantiations: 500 })`;
-	}
-	if (helper === "expectTypes") {
-		return `${helper}(file, { types: [{ name: "a", printed: "string" }, { name: "b" }], maxInstantiations: 5_000 })`;
-	}
-	// inferredTypeCost has no TypeScript 7 backend to show.
-	return helper === "inferredTypeCost"
-		? `${helper}(file, { name: "result", project: "./tsconfig.json" })`
-		: `${helper}(file, { name: "result", backend: "typescript7" })`;
-}
-
-function createRequest(
-	helper: string,
-	input: TestingFile,
-	selector:
-		| { backend?: string; strict?: boolean; timeout?: unknown }
-		| undefined,
-	extra: unknown[],
-): Request {
-	if (extra.length > 0) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} takes two arguments (file, selector), got ${extra.length + 2}.`,
-			`Move options into the selector object: ${selectorExample(helper)}.`,
-		);
-	}
-	if (typeof selector !== "object" || selector === null) {
-		throw invalidSelector(helper);
-	}
-	if (selector.strict === true) assertKnownKeys(helper, selector);
-	const backend =
-		selector.backend ??
-		(helper === "inferredCompletions" ? "typescript7" : "typescript6");
-	if (backend !== "typescript6" && backend !== "typescript7") {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} got unknown backend ${JSON.stringify(backend)}.`,
-			helper === "inferredCompletions"
-				? "Omit backend; inferredCompletions always uses TypeScript 7."
-				: 'Use backend: "typescript7", or omit it for the synchronous TypeScript 6 default.',
-		);
-	}
-	const timeout = selector.timeout ?? DEFAULT_TIMEOUT_MS;
-	if (
-		typeof timeout !== "number" ||
-		!(timeout > 0) ||
-		timeout === Number.POSITIVE_INFINITY
-	) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${helper} needs timeout as a positive number of milliseconds, got ${JSON.stringify(selector.timeout)}.`,
-			`Omit timeout for the default of ${DEFAULT_TIMEOUT_MS}ms, or pass e.g. { timeout: 120_000 }.`,
-		);
-	}
-	return { helper, input, file: sourcePath(input), backend, timeout };
-}
-
-/** With `strict: true`, a misspelled option throws instead of being ignored. */
-function assertKnownKeys(
-	helper: string,
-	selector: object,
-	keys?: string[],
-): void {
-	const known = keys ?? selectorKeys(helper, selector);
-	const unknown = Object.keys(selector).find((key) => !known.includes(key));
-	if (unknown === undefined) return;
-	const closest = [...known].sort(
-		(left, right) =>
-			editDistance(left, unknown) - editDistance(right, unknown),
-	)[0];
-	const guess =
-		closest && editDistance(closest, unknown) <= 3
-			? `Did you mean ${closest}? `
-			: "";
-	throw testingError(
-		"INVALID_ARGUMENT",
-		`${helper} got unknown ${keys ? "target" : "selector"} key ${JSON.stringify(unknown)}.`,
-		`${guess}${keys ? "Target" : "Selector"} keys: ${known.join(", ")}.`,
+/** Return full hover metadata (signature, kind, returnType, docs, overloads, line/col). */
+export async function inferredTypeInfo(
+	file: TestingFile,
+	selector: InferredTypeSelector,
+): Promise<HoverResult> {
+	const absFile = resolveFile(file);
+	const parsed = toParsedTarget(absFile, selector);
+	const out = await Effect.runPromise(
+		getSharedService().hover([parsed], {
+			project: selector.project,
+			full: selector.full ?? true,
+			includeDocs: selector.includeDocs ?? false,
+			sortUnions: selector.sortUnions ?? false,
+		}),
 	);
+	return out.results[0]!;
 }
 
-/** The keys a helper's selector takes, by its shape. */
-function selectorKeys(helper: string, selector: object): string[] {
-	if (helper === "inferredCompletions") return COMPLETIONS_SELECTOR_KEYS;
-	if (helper === "expectTypes") return EXPECT_TYPES_KEYS;
-	// A type of expectTypes ("expectTypes types[0]") takes expectType's keys.
-	if (helper.startsWith("expectTypes ")) {
-		return [
-			...TYPE_SELECTOR_KEYS,
-			...(EXTRA_SELECTOR_KEYS.expectType ?? []),
-		];
-	}
-	// A batch takes only its own options. Mixed with a target, it is left
-	// to inferredTypeCost's own, clearer error.
-	if (
-		helper === "inferredTypeCost" &&
-		("names" in selector || "targets" in selector) &&
-		!TARGET_KEYS.some((key) => key in selector)
-	) {
-		return BATCH_SELECTOR_KEYS;
-	}
-	return [...TYPE_SELECTOR_KEYS, ...(EXTRA_SELECTOR_KEYS[helper] ?? [])];
-}
-
-function resolveTarget(
-	request: Request,
-	selector: object,
-	cursor: "start" | "end",
-): Target {
-	const {
-		name,
-		line,
-		column,
-		text,
-		occurrence,
-		cursor: cursorOption,
-	} = selector as {
-		name?: unknown;
-		line?: unknown;
-		column?: unknown;
-		text?: unknown;
-		occurrence?: unknown;
-		cursor?: unknown;
-	};
-
-	if (name !== undefined) {
-		if (
-			typeof name !== "string" ||
-			column !== undefined ||
-			text !== undefined
-		) {
-			throw invalidSelector(request.helper);
-		}
-		if (line !== undefined) assertPositive(request.helper, "line", line);
-		return { kind: "name", name, line: line as number | undefined };
-	}
-
-	assertPositive(request.helper, "line", line);
-	if ((column === undefined) === (text === undefined)) {
-		throw invalidSelector(request.helper);
-	}
-	if (column !== undefined) {
-		if (cursorOption !== undefined) throw invalidSelector(request.helper);
-		assertPositive(request.helper, "column", column);
-		return {
-			kind: "position",
-			line: line as number,
-			column: column as number,
-		};
-	}
-	if (typeof text !== "string" || text.length === 0) {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${request.helper} needs a non-empty text string.`,
-			"Copy the token exactly from the source line.",
-		);
-	}
-	if (occurrence !== undefined) {
-		assertPositive(request.helper, "occurrence", occurrence);
-	}
-	const place = cursorOption ?? cursor;
-	if (place !== "start" && place !== "end") {
-		throw testingError(
-			"INVALID_ARGUMENT",
-			`${request.helper} got cursor ${JSON.stringify(place)}.`,
-			'Use cursor: "end" (after the text, the default) or "start".',
-		);
-	}
-	const start = resolveTextColumn(
-		readSource(request.file),
-		{
-			line: line as number,
-			text,
-			occurrence: occurrence as number | undefined,
-		},
-		request.file,
-	);
-	return {
-		kind: "position",
-		line: line as number,
-		column: place === "end" ? start + text.length : start,
-	};
-}
-
-/** Snapshots default to untruncated types, so a change anywhere in a type fails. */
-function hoverOptions(selector: InferredTypeSelector): HoverOptions {
-	const {
-		project,
-		include_docs,
-		include_cost,
-		full = true,
-		sort_unions,
-		compiler,
-	} = selector;
-	return { project, include_docs, include_cost, full, sort_unions, compiler };
-}
-
-function assertPositive(helper: string, field: string, value: unknown): void {
-	if (typeof value === "number" && Number.isInteger(value) && value > 0) {
-		return;
-	}
-	throw testingError(
-		"INVALID_ARGUMENT",
-		`${helper} needs ${field} as a positive 1-based integer, got ${JSON.stringify(value)}.`,
-		SELECTOR_SHAPES,
-	);
-}
-
-const SELECTOR_SHAPES =
-	"Pass { name }, { line, text, occurrence? }, or { line, column }; lines and columns are 1-based.";
-
-function invalidSelector(helper: string): TypeprobeError {
-	const shapes =
-		helper === "inferredCompletions"
-			? 'Pass { line, text, occurrence?, cursor? } or { line, column }; text places the cursor after the match unless cursor: "start".'
-			: SELECTOR_SHAPES;
-	return testingError(
-		"INVALID_ARGUMENT",
-		`${helper} needs exactly one target.`,
-		shapes,
-	);
-}
-
-function costNeedsTypeScript6(helper: string): TypeprobeError {
-	return testingError(
-		"INVALID_ARGUMENT",
-		`${helper} cannot count type costs on backend "typescript7". ${COST_NEEDS_TYPESCRIPT6}`,
-		"Omit backend to count on TypeScript 6.",
-	);
-}
-
-/** Test runners print only the message, so it carries the suggestion too. */
-function testingError(
-	code: TypeprobeError["code"],
-	message: string,
-	suggestion: string,
-	cause?: Error,
-): TypeprobeError {
-	const error = new TypeprobeError(
-		code,
-		`${message}\n${suggestion}`,
-		suggestion,
-	);
-	if (cause) error.cause = cause;
-	return error;
-}
-
-/** Rewrite a lookup failure so the test output says what to change. */
-function explain(error: unknown, request: Request, selector: object): Error {
-	if (!(error instanceof Error)) return new Error(String(error));
-	const existing =
-		error instanceof TypeprobeError ? error.suggestion : undefined;
-	if (existing && error.message.endsWith(existing)) return error;
-	const { code } = contractError(error).error;
-	let suggestion: string | undefined;
-
-	if (
-		code === "FILE_NOT_FOUND" &&
-		error.message.startsWith("File not found")
-	) {
-		suggestion = fileSuggestion(request.input);
-	} else if (code === "SYMBOL_NOT_FOUND") {
-		const { name, line } = selector as { name?: string; line?: number };
-		suggestion =
-			existing ??
-			(name !== undefined
-				? nameSuggestion(request, name, line)
-				: lineSuggestion(request.file, line));
-	} else if (code === "TYPESCRIPT_ERROR" || code === "INTERNAL_ERROR") {
-		suggestion =
-			existing ??
-			(request.backend === "typescript7"
-				? "Check the tsconfig.json that includes the file, or omit backend to retry with TypeScript 6."
-				: undefined);
+/** Return every completion name TypeScript 7 offers at a cursor. */
+export async function inferredCompletions(
+	file: TestingFile,
+	selector: InferredCompletionsSelector,
+): Promise<string[]> {
+	const absFile = resolveFile(file);
+	let column: number;
+	if ("column" in selector) {
+		column = selector.column;
 	} else {
-		suggestion = existing;
+		const start = resolveTextColumn(
+			readSourceText(absFile),
+			{ line: selector.line, text: selector.text, occurrence: selector.occurrence },
+			absFile,
+		);
+		const place = selector.cursor ?? "end";
+		column = place === "end" ? start + selector.text.length : start;
 	}
-
-	return suggestion
-		? testingError(code, error.message, suggestion, error)
-		: error;
-}
-
-function fileSuggestion(input: TestingFile): string {
-	const isRelative =
-		typeof input === "string" &&
-		!input.startsWith("file:") &&
-		!path.isAbsolute(input);
-	if (isRelative) {
-		return `Relative paths resolve against process.cwd() (${process.cwd()}), not the test file. To resolve against the test file, pass new URL(${JSON.stringify(input.startsWith(".") ? input : `./${input}`)}, import.meta.url).`;
-	}
-	return 'Check the path. new URL("./module.ts", import.meta.url) resolves against the test file.';
-}
-
-function nameSuggestion(
-	request: Request,
-	name: string,
-	line: number | undefined,
-): string {
-	const declarations = declaredNames(request.file);
-	const sameName = declarations
-		.filter((declaration) => declaration.name === name)
-		.map((declaration) => declaration.line);
-	if (line !== undefined && sameName.length > 0) {
-		return `"${name}" is declared on line ${[...new Set(sameName)].join(", ")}; fix line or omit it.`;
-	}
-	const names = [...new Set(declarations.map((entry) => entry.name))]
-		.filter((candidate) => candidate !== name)
-		.sort(
-			(left, right) =>
-				editDistance(left, name) - editDistance(right, name),
-		)
-		.slice(0, 5);
-	const target =
-		"or target the expression with { line, text } copied from its line.";
-	return names.length > 0
-		? `Declarations in ${path.basename(request.file)} closest to "${name}": ${names.join(", ")}. Pass one as name, ${target}`
-		: `No declarations found in ${path.basename(request.file)}; ${target}`;
-}
-
-function lineSuggestion(file: string, line: number | undefined): string {
-	const source = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-	const text = line ? source.split(/\r?\n/)[line - 1]?.trim() : undefined;
-	const reads = text ? `Line ${line} reads: ${JSON.stringify(text)}. ` : "";
-	return `${reads}Target a token with { line, text } copied from the line, or a declaration with { name }.`;
-}
-
-function declaredNames(file: string): { name: string; line: number }[] {
-	if (!fs.existsSync(file)) return [];
-	const sourceFile = ts.createSourceFile(
-		file,
-		fs.readFileSync(file, "utf8"),
-		ts.ScriptTarget.Latest,
-		true,
+	const entries = await Effect.runPromise(
+		getSharedService().completions({
+			file: absFile,
+			line: selector.line,
+			column,
+			project: selector.project,
+		}),
 	);
-	const names: { name: string; line: number }[] = [];
-	const visit = (node: ts.Node): void => {
-		if (
-			ts.isVariableDeclaration(node) ||
-			ts.isFunctionDeclaration(node) ||
-			ts.isClassDeclaration(node) ||
-			ts.isInterfaceDeclaration(node) ||
-			ts.isTypeAliasDeclaration(node) ||
-			ts.isMethodDeclaration(node) ||
-			ts.isPropertyAssignment(node)
-		) {
-			const declarationName = node.name;
-			if (declarationName && ts.isIdentifier(declarationName)) {
-				const { line } = sourceFile.getLineAndCharacterOfPosition(
-					declarationName.getStart(sourceFile),
-				);
-				names.push({ name: declarationName.text, line: line + 1 });
+	return entries.map((e) => e.name);
+}
+
+/** Return readability issues in a target's printed type. */
+export async function inferredTypeIssues(
+	file: TestingFile,
+	selector: InferredTypeIssuesSelector,
+): Promise<ReadabilityIssue[]> {
+	const printed = await inferredType(file, selector);
+	return typeReadabilityIssues(printed, selector.rules ?? {});
+}
+
+/** Measure deterministic TS6 `{ instantiations, types }` cost for 1 or many targets. */
+export async function inferredTypeCost(
+	file: TestingFile,
+	selector: { readonly names: readonly string[]; readonly project?: string },
+): Promise<Record<string, TypeCost>>;
+export async function inferredTypeCost(
+	file: TestingFile,
+	selector: { readonly targets: readonly TypeTarget[]; readonly project?: string },
+): Promise<TypeCost[]>;
+export async function inferredTypeCost(
+	file: TestingFile,
+	selector: TypeTarget & { readonly project?: string },
+): Promise<TypeCost>;
+export async function inferredTypeCost(
+	file: TestingFile,
+	selector: InferredTypeCostSelector,
+): Promise<TypeCost | TypeCost[] | Record<string, TypeCost>> {
+	const absFile = resolveFile(file);
+	const svc = getSharedService();
+
+	if ("names" in selector) {
+		const parsed = selector.names.map((name) => toParsedTarget(absFile, { name }));
+		const hovered = await Effect.runPromise(
+			svc.hover(parsed, { project: selector.project, full: true }),
+		);
+		const { costs } = await measureTs6PositionCosts(
+			absFile,
+			hovered.results.map((r) => ({ line: r.line, column: r.column })),
+			{ project: selector.project },
+		);
+		return Object.fromEntries(selector.names.map((name, i) => [name, costs[i]!]));
+	}
+
+	if ("targets" in selector) {
+		const parsed = selector.targets.map((t) => toParsedTarget(absFile, t));
+		const hovered = await Effect.runPromise(
+			svc.hover(parsed, { project: selector.project, full: true }),
+		);
+		const { costs } = await measureTs6PositionCosts(
+			absFile,
+			hovered.results.map((r) => ({ line: r.line, column: r.column })),
+			{ project: selector.project },
+		);
+		return costs;
+	}
+
+	const hovered = await inferredTypeInfo(absFile, selector);
+	const { costs } = await measureTs6PositionCosts(
+		absFile,
+		[{ line: hovered.line, column: hovered.column }],
+		{ project: selector.project },
+	);
+	return costs[0]!;
+}
+
+/**
+ * Assert a target's printed type, readability, `any`-freedom, complexity metrics,
+ * and deterministic instantiation/type budgets in one call.
+ */
+export async function expectType(
+	file: TestingFile,
+	selector: ExpectTypeSelector,
+): Promise<ExpectedType> {
+	const absFile = resolveFile(file);
+	const hasCheck =
+		selector.printed !== undefined ||
+		(selector.readable !== undefined && selector.readable !== false) ||
+		selector.noAny === true ||
+		selector.maxChars !== undefined ||
+		selector.maxNodes !== undefined ||
+		selector.maxDepth !== undefined ||
+		selector.maxInstantiations !== undefined ||
+		selector.maxTypes !== undefined;
+
+	if (!hasCheck) {
+		throw new TargetParseError({
+			input: describeTarget(selector),
+			message: "expectType got nothing to check.",
+			hint: "Pass at least one of printed, readable, noAny, maxChars, maxNodes, maxDepth, maxInstantiations, or maxTypes.",
+		});
+	}
+
+	const info = await inferredTypeInfo(absFile, selector);
+	const printed = info.signature;
+	const metrics = computeTypeMetrics(printed, info.unionMembers);
+	const needsCost = selector.maxInstantiations !== undefined || selector.maxTypes !== undefined;
+	let cost: TypeCost | undefined;
+	if (needsCost) {
+		const measured = await measureTs6PositionCosts(
+			absFile,
+			[{ line: info.line, column: info.column }],
+			{ project: selector.project },
+		);
+		cost = measured.costs[0];
+	}
+
+	const failures = evaluateChecks(printed, metrics, cost, selector);
+	if (failures.length > 0) {
+		const rel = path.relative(process.cwd(), absFile) || absFile;
+		const header = `expectType failed ${failures.length} check${failures.length === 1 ? "" : "s"} for ${describeTarget(selector)} at ${rel}:${info.line}:${info.column}:`;
+		const body = failures.map((f) => `- ${f.check}: ${f.message.replaceAll("\n", "\n  ")}`);
+		const diff =
+			selector.printed !== undefined && printed !== selector.printed
+				? { actual: printed, expected: selector.printed }
+				: undefined;
+		throw new TypeExpectationError([header, ...body].join("\n"), failures, diff);
+	}
+
+	return cost ? { printed, metrics, cost } : { printed, metrics };
+}
+
+/**
+ * Assert multiple targets in one file (loading TS7 once) plus an optional combined
+ * single-checker group budget (`maxInstantiations` / `maxTypes`).
+ */
+export async function expectTypes(
+	file: TestingFile,
+	selector: ExpectTypesSelector,
+): Promise<ExpectedTypes> {
+	const absFile = resolveFile(file);
+	if (!Array.isArray(selector.types) || selector.types.length === 0) {
+		throw new TargetParseError({
+			input: "types",
+			message: "expectTypes requires a non-empty `types` array.",
+			hint: 'Pass { types: [{ name: "a", printed: "string" }], maxInstantiations: 5000 }.',
+		});
+	}
+
+	const rows = selector.types.map((row) => ({
+		...row,
+		project: selector.project,
+		full: row.full ?? selector.full ?? true,
+		sortUnions: row.sortUnions ?? selector.sortUnions ?? false,
+		readable: row.readable ?? selector.readable,
+		noAny: row.noAny ?? selector.noAny,
+	}));
+
+	// Batch hover all targets in ONE warm TS7 session
+	const hovered = await Effect.runPromise(
+		getSharedService().hover(
+			rows.map((r) => toParsedTarget(absFile, r)),
+			{
+				project: selector.project,
+				full: selector.full ?? true,
+				sortUnions: selector.sortUnions ?? false,
+			},
+		),
+	);
+
+	// Re-apply per-row overrides if any row overrode full/sortUnions differently from group
+	const infos: HoverResult[] = await Promise.all(
+		rows.map(async (row, idx) => {
+			if (
+				row.full !== (selector.full ?? true) ||
+				row.sortUnions !== (selector.sortUnions ?? false)
+			) {
+				return inferredTypeInfo(absFile, row);
+			}
+			return hovered.results[idx]!;
+		}),
+	);
+
+	const hasGroupBudget =
+		selector.maxInstantiations !== undefined || selector.maxTypes !== undefined;
+	const anyRowBudget = rows.some(
+		(r) => r.maxInstantiations !== undefined || r.maxTypes !== undefined,
+	);
+
+	let rowCosts: TypeCost[] | undefined;
+	let combinedCost: TypeCost | undefined;
+	if (hasGroupBudget || anyRowBudget) {
+		const measured = await measureTs6PositionCosts(
+			absFile,
+			infos.map((info) => ({ line: info.line, column: info.column })),
+			{ project: selector.project, includeCombined: hasGroupBudget },
+		);
+		rowCosts = measured.costs;
+		combinedCost = measured.combined;
+	}
+
+	const allFailures: TypeExpectationFailure[] = [];
+	const lines: string[] = [];
+	const results: ExpectedType[] = [];
+	let singleDiff: { readonly actual: string; readonly expected: string } | undefined;
+	let diffCount = 0;
+
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i]!;
+		const info = infos[i]!;
+		const printed = info.signature;
+		const metrics = computeTypeMetrics(printed, info.unionMembers);
+		const cost = rowCosts?.[i];
+		const failures = evaluateChecks(printed, metrics, cost, row);
+		if (failures.length > 0) {
+			lines.push(`- types[${i}], ${describeTarget(row)} (L${info.line}:${info.column}):`);
+			for (const f of failures) {
+				allFailures.push({ ...f, index: i });
+				lines.push(`    - ${f.check}: ${f.message.replaceAll("\n", "\n      ")}`);
+			}
+			if (row.printed !== undefined && printed !== row.printed) {
+				diffCount++;
+				singleDiff = { actual: printed, expected: row.printed };
 			}
 		}
-		ts.forEachChild(node, visit);
-	};
-	visit(sourceFile);
-	return names;
-}
+		results.push(cost ? { printed, metrics, cost } : { printed, metrics });
+	}
 
-function editDistance(left: string, right: string): number {
-	const a = left.toLowerCase();
-	const b = right.toLowerCase();
-	let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-	for (let i = 1; i <= a.length; i++) {
-		const current = [i];
-		for (let j = 1; j <= b.length; j++) {
-			current[j] = Math.min(
-				(previous[j] ?? 0) + 1,
-				(current[j - 1] ?? 0) + 1,
-				(previous[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
-			);
+	if (hasGroupBudget && combinedCost) {
+		if (
+			selector.maxInstantiations !== undefined &&
+			combinedCost.instantiations > selector.maxInstantiations
+		) {
+			const msg = `${combinedCost.instantiations} combined instantiations exceeds group budget of ${selector.maxInstantiations} by ${combinedCost.instantiations - selector.maxInstantiations}.`;
+			allFailures.push({ check: "maxInstantiations", message: msg });
+			lines.push(`- group maxInstantiations: ${msg}`);
 		}
-		previous = current;
+		if (selector.maxTypes !== undefined && combinedCost.types > selector.maxTypes) {
+			const msg = `${combinedCost.types} combined types exceeds group budget of ${selector.maxTypes} by ${combinedCost.types - selector.maxTypes}.`;
+			allFailures.push({ check: "maxTypes", message: msg });
+			lines.push(`- group maxTypes: ${msg}`);
+		}
 	}
-	return previous[b.length] ?? 0;
-}
 
-function readSource(file: string): string {
-	if (!fs.existsSync(file)) {
-		throw new TypeprobeError("FILE_NOT_FOUND", `File not found: ${file}`);
+	if (allFailures.length > 0) {
+		const rel = path.relative(process.cwd(), absFile) || absFile;
+		const header = `expectTypes failed ${allFailures.length} check${allFailures.length === 1 ? "" : "s"} in ${rel}:`;
+		throw new TypeExpectationError(
+			[header, ...lines].join("\n"),
+			allFailures,
+			diffCount === 1 ? singleDiff : undefined,
+		);
 	}
-	return fs.readFileSync(file, "utf8");
+
+	return combinedCost ? { types: results, cost: combinedCost } : { types: results };
 }
 
-/** Resolved here, against the caller's cwd, before it reaches the worker. */
-function projectPath(project: string | undefined): string | undefined {
-	return project === undefined
-		? undefined
-		: path.resolve(process.cwd(), project);
-}
+function evaluateChecks(
+	printed: string,
+	metrics: TypeMetrics,
+	cost: TypeCost | undefined,
+	spec: TypeExpectations,
+): TypeExpectationFailure[] {
+	const failures: TypeExpectationFailure[] = [];
 
-/** URLs and `file:` strings are converted; other strings resolve against process.cwd(). */
-function sourcePath(file: TestingFile): string {
-	if (file instanceof URL) return fileURLToPath(file);
-	if (file.startsWith("file:")) return fileURLToPath(file);
-	return path.resolve(process.cwd(), file);
+	if (spec.printed !== undefined && printed !== spec.printed) {
+		failures.push({ check: "printed", message: textDiff(spec.printed, printed) });
+	}
+
+	if (spec.readable !== undefined && spec.readable !== false) {
+		const rules: ReadabilityRules = spec.readable === true ? {} : spec.readable;
+		const issues = typeReadabilityIssues(printed, rules);
+		if (issues.length > 0) {
+			failures.push({
+				check: "readable",
+				message: [
+					`${issues.length} readability issue${issues.length === 1 ? "" : "s"} in ${printed}:`,
+					...issues.map((i) => `  [${i.rule}] ${i.message}`),
+				].join("\n"),
+			});
+		}
+	}
+
+	if (spec.noAny && hasAnyLeak(printed)) {
+		failures.push({
+			check: "noAny",
+			message: `Printed type leaks \`any\`: ${printed}`,
+		});
+	}
+
+	if (spec.maxChars !== undefined && metrics.chars > spec.maxChars) {
+		failures.push({
+			check: "maxChars",
+			message: `Printed type is ${metrics.chars} chars, exceeding maxChars ${spec.maxChars}.`,
+		});
+	}
+
+	if (spec.maxNodes !== undefined && metrics.nodes > spec.maxNodes) {
+		failures.push({
+			check: "maxNodes",
+			message: `Type complexity is ${metrics.nodes} nodes, exceeding maxNodes ${spec.maxNodes}.`,
+		});
+	}
+
+	if (spec.maxDepth !== undefined && metrics.depth > spec.maxDepth) {
+		failures.push({
+			check: "maxDepth",
+			message: `Type nesting depth is ${metrics.depth}, exceeding maxDepth ${spec.maxDepth}.`,
+		});
+	}
+
+	if (
+		spec.maxInstantiations !== undefined &&
+		cost &&
+		cost.instantiations > spec.maxInstantiations
+	) {
+		failures.push({
+			check: "maxInstantiations",
+			message: `${cost.instantiations} instantiations exceeds budget ${spec.maxInstantiations} by ${cost.instantiations - spec.maxInstantiations} (${cost.compiler ?? "ts6"}).`,
+		});
+	}
+
+	if (spec.maxTypes !== undefined && cost && cost.types > spec.maxTypes) {
+		failures.push({
+			check: "maxTypes",
+			message: `${cost.types} types exceeds budget ${spec.maxTypes} by ${cost.types - spec.maxTypes} (${cost.compiler ?? "ts6"}).`,
+		});
+	}
+
+	return failures;
 }

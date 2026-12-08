@@ -60,16 +60,12 @@ export const PAGES: readonly PageDef[] = [
 		section: "Evidence",
 		title: "Benchmarks & Field Notes — typeprobe v5",
 		description:
-			"Blinded A/B protocol, verified better-gh and texteater monorepo case studies, honest tradeoffs, and real failure modes that shaped typeprobe v5.",
+			"Blinded A/B protocol, verified 4-arm better-gh Effect v4 GraphQL schema results, honest tradeoffs, and real failure modes that shaped typeprobe v5.",
 		subItems: [
 			{ label: "Evaluation Protocol", href: "./benchmarks.html#evaluation-protocol" },
 			{
 				label: "better-gh Case Study",
-				href: "./benchmarks.html#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring",
-			},
-			{
-				label: "texteater Case Study",
-				href: "./benchmarks.html#case-study-2-texteater-137-route-generated-unit-type-algebra",
+				href: "./benchmarks.html#case-study-better-gh-effect-v4-graphql-schema-codegen-client-wiring",
 			},
 			{
 				label: "Field Notes",

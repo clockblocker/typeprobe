@@ -57,7 +57,7 @@ In a blinded 4-arm A/B evaluation on `better-gh` (refactoring Effect v4 GraphQL 
 | Silent `any` (`GetPRChecksData`) | Present (`1`) | **Missed** | **Caught (`0` issues / `0` `any`)** |
 | Scratch `.ts` files / `Schema.d.ts` reads | — | `29` files / `4+3g` reads | **`0` files / `0` reads** |
 
-> **Honest scope & Case Study 2 (`texteater`):** Wall time was not faster on either study (`25m 34s` vs. `29m 06s` on `better-gh`; `36m 54s` vs. `41m 53s` on `texteater`). On `texteater` (137-route unit type algebra across 5 packages), both arms cut `tsc` instantiations `-75%` (`15.62M → 3.88M` / `3.90M`), while Treatment B ran `8.2%` faster sequentially (`51.49s` vs. `56.08s`, `dumdict` `2.0×` faster), shrank `UnitRoute` (`768c` truncated / `10,386c` full → `70c`) and `v1` expanded hovers (`-32%` to `-49%`), and wrote `0` scratch scripts vs. Control A's `13` (`84.3 KB`) — while Control A's wins on wall time and `syncretism.ts` directly drove v5's generic-return `Omit`/`Pick`, `--verbosity`, and `eval --file` improvements. Read both case studies and failure-mode field notes in [Benchmarks & Field Notes](./benchmarks.md).
+> **Honest scope:** Wall time was comparable (`25m 34s` Control A vs. `29m 06s` Treatment D). The ROI was catching silent `any` leaks, avoiding unchecked casts, collapsing hover depth/size, and dropping `.d.ts` grepping and scratch files to zero. Read the full 4-arm breakdown, methodology, and failure-mode field notes in [Benchmarks & Field Notes](./benchmarks.md).
 
 ## For Coding Agents
 
@@ -97,6 +97,6 @@ That locks coding agents into a tight 4-step workflow:
 
 - **[CLI Reference](./cli.md)** — commands, flags, smart defaults, exit codes, and compact vs JSON contracts.
 - **[Testing Library (`typeprobe/testing`)](./testing.md)** — async test assertions, completion locks, readability rules, and Effect v4 `Typeprobe` service usage.
-- **[Benchmarks & Field Notes](./benchmarks.md)** — blinded A/B protocol, verified `better-gh` and `texteater` case studies, honest tradeoffs, and failure modes that shaped v5.
+- **[Benchmarks & Field Notes](./benchmarks.md)** — blinded A/B protocol, 4-arm `better-gh` numbers, honest tradeoffs, and real failure modes that shaped v5.
 - **[Type-Craft & Monorepo Guide](./type-craft.md)** — practical type-authoring rules, `CodecLike` wrappers, Bun workspaces, `@effect/tsgo`, and CI gates.
 - **[Architecture & Compiler Model](./architecture.md)** — TS7 virtual FS overlays, binary resolution order, lazy TS6 cost worker, and single-binary compilation.

@@ -119,7 +119,7 @@ export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
 
 **Design before codegen:** Before rewriting a schema generator, pipe two candidate wrappers into `typeprobe eval --cost --no-any` to compare their `surface` and `check` instantiations in seconds without touching the repo.
 
-**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In our blinded `better-gh` Effect v4 GraphQL benchmark, this pattern cut exported `surface` cost from `65,986` to `55` instantiations (`-99.92%`) while keeping strict field checking with zero casts (see [Benchmarks & Field Notes](./benchmarks.md#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring)).
+**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In our blinded `better-gh` Effect v4 GraphQL benchmark, this pattern cut exported `surface` cost from `65,986` to `55` instantiations (`-99.92%`) while keeping strict field checking with zero casts (see [Benchmarks & Field Notes](./benchmarks.md#case-study-better-gh-effect-v4-graphql-schema-codegen-client-wiring)).
 
 ### 5. Preserve Clean Generic Constraints & Pivot Fast on `TS2590` / Timeout
 

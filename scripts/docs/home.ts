@@ -301,7 +301,7 @@ const READ_CARDS: readonly ReadCard[] = [
 		kicker: "Evidence",
 		title: "Benchmarks & Field Notes",
 		href: "./benchmarks.html",
-		desc: "Blinded A/B protocol, verified better-gh and texteater case studies, honest wall-time & Control A tradeoffs, and failure modes that shaped v5.",
+		desc: "Blinded A/B protocol, verified 4-arm better-gh results, honest wall-time tradeoffs, and real failure modes that shaped v5.",
 		wide: true,
 	},
 	{
@@ -364,7 +364,7 @@ function renderEvidenceSection(): string {
 		'<div class="metric"><span class="metric-label">Silent <code>any</code> leak</span><span class="metric-delta">Caught</span><span class="metric-values"><span class="from">missed</span><span>&rarr;</span><span class="to">0 any</span></span><span class="metric-bar" aria-hidden="true"><span style="--w: 100%"></span></span><span class="metric-note">Control A missed <code>GetPRChecksData</code>; every <code>typeprobe</code> arm caught it (<code>0</code> issues / <code>0</code> <code>any</code>).</span></div>',
 		'<div class="metric"><span class="metric-label">Agent repo churn</span><span class="metric-delta">0</span><span class="metric-values"><span class="from">29 files</span><span>&rarr;</span><span class="to">0</span></span><span class="metric-bar" aria-hidden="true"><span style="--w: 100%"></span></span><span class="metric-note"><code>29 &rarr; 0</code> scratch files via <code>eval</code>; <code>4+3g &rarr; 0</code> <code>Schema.d.ts</code> reads via <code>api</code>.</span></div>',
 		"</div>",
-		'<blockquote class="callout"><p><strong>Honest tradeoffs &amp; Case Study 2 (<code>texteater</code>):</strong> Wall time was not faster on either benchmark (<code>25m 34s</code> vs. <code>29m 06s</code> on <a href="./benchmarks.html#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring"><code>better-gh</code></a>; <code>36m 54s</code> vs. <code>41m 53s</code> on <a href="./benchmarks.html#case-study-2-texteater-137-route-generated-unit-type-algebra"><code>texteater</code></a>). Across <code>texteater</code>&rsquo;s 5-package 137-route algebra, both arms cut <code>tsc</code> instantiations <code>-75%</code>, while Treatment B ran <code>8.2%</code> faster sequentially (<code>dumdict</code> <code>2.0&times;</code> faster), cut <code>UnitRoute</code> (<code>768c</code>/<code>10,386c</code> &rarr; <code>70c</code>) and <code>v1</code> hovers (<code>-32%</code> to <code>-49%</code>), and wrote <code>0</code> scratch scripts vs. Control A&rsquo;s <code>13</code> (<code>84.3 KB</code>) &mdash; while Control A&rsquo;s wins on wall time and <code>syncretism.ts</code> directly shaped v5. <a href="./benchmarks.html">Read both benchmarks &amp; field notes &rarr;</a></p></blockquote>',
+		'<blockquote class="callout"><p><strong>Honest tradeoff:</strong> Wall time was comparable (<code>25m 34s</code> Control A vs. <code>29m 06s</code> Treatment D). The gain was not raw speed &mdash; it was catching silent <code>any</code> leaks, avoiding unchecked casts, collapsing hover depth/size, and eliminating scratch-file and <code>.d.ts</code> churn. <a href="./benchmarks.html">Read the full 4-arm benchmark &amp; field notes &rarr;</a></p></blockquote>',
 		"</section>",
 	].join("");
 }

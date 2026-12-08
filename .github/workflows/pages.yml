@@ -6,6 +6,7 @@ on:
     paths:
       - docs/**
       - scripts/build-docs.ts
+      - scripts/docs/**
       - typeprobe-logo.svg
       - package.json
       - .github/workflows/pages.yml

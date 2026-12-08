@@ -1,12 +1,14 @@
 # Type-Craft & Monorepo Guide
 
-Practical TypeScript type-authoring patterns distilled from real-world Effect v4 and Bun monorepo audits, paired with clear stopping rules so you improve ergonomics without chasing vanity metrics.
+Five type-authoring and stopping rules distilled from Effect v4 and Bun monorepo audits, followed by monorepo and CI wiring.
 
 ## The 5 Type-Craft & Stopping Rules
 
 ### 1. Prefer `interface extends` over `&` Intersections
 
-TypeScript caches interfaces nominally by symbol and prints flat, clean hovers. Object intersections (`A & { extra: string }`) re-evaluate structurally at call sites and clutter hovers.
+**Problem:** Object intersections (`A & { extra: string }`) stay unmerged in hovers and force TypeScript to re-evaluate structural intersections at call sites.
+
+**Pattern:** Extend an `interface` instead of intersecting object types:
 
 ```ts
 // Avoid: noisy intersection hover, repeated structural merges
@@ -20,9 +22,13 @@ export interface AdminUser extends User {
 }
 ```
 
+**Why it works:** TypeScript caches interfaces nominally by symbol and prints flat, readable hovers for every consumer.
+
 ### 2. Annotate Exported Schema & Factory Boundaries
 
-Complex schema combinators (`effect/Schema`, Zod, Valibot) and builder chains recursively expand enormous structural types when left inferred. Exporting an explicit boundary annotation stops recursive inference from leaking across modules and keeps `.d.ts` files tiny.
+**Problem:** Leaving complex schema combinators (`effect/Schema`, Zod, Valibot) or builder chains inferred pushes recursive structural expansions into hovers, `.d.ts` files, and every downstream importer.
+
+**Pattern:** Declare a plain domain `interface` and annotate the exported schema with `Schema.Decoder<T>` (or your library's boundary interface):
 
 ```ts
 export interface RepoMeta {
@@ -41,18 +47,18 @@ export const RepoMetaSchema: Schema.Decoder<RepoMeta> = Schema.Struct({
 });
 ```
 
+**Why it works:** The explicit annotation terminates recursive inference at the module boundary, keeping `.d.ts` output tiny and collapsing downstream `surface` instantiations.
+
 ### 3. Open Literal Unions: `"a" | "b" | (string & {})` + `inferredCompletions`
 
-When an API accepts known string literals plus arbitrary custom strings, write `"a" | "b" | (string & {})` — never `Exclude` tricks:
+**Problem:** A union like `"open" | "closed" | string` widens immediately to `string`, erasing editor autocomplete. Workarounds built on `Exclude` compile cleanly while breaking silently.
+
+**Pattern:** Intersect `string` with `{}` and lock editor autocomplete with `inferredCompletions`:
 
 ```ts
 // Preserves autocomplete for "open" and "closed" while accepting any string
 export type IssueState = "open" | "closed" | (string & {});
 ```
-
-**Why `Exclude` fails here:** `string & {}` is mutually assignable with `string`. Passing an open union through `Exclude<IssueState, string & {}>` distributes over the union, checks whether each member extends `string & {}` (every string literal does!), and collapses the result to `never` — or conversely, `Exclude<string, "open">` simplifies straight back to `string` and loses literal hints.
-
-Because `tsc --noEmit` cannot tell whether `"open" | "closed" | (string & {})` still triggers editor autocomplete after a refactor, lock it with `inferredCompletions`:
 
 ```ts
 const suggestions = await inferredCompletions(fixture, {
@@ -63,11 +69,13 @@ expect(suggestions).toContain("open");
 expect(suggestions).toContain("closed");
 ```
 
+**Why it works:** `string & {}` prevents TypeScript from absorbing the string literals into `string` during type reduction, while remaining assignable from any `string`. Avoid `Exclude` here: `Exclude<IssueState, string & {}>` distributes over the union and collapses to `never` (every literal extends `string & {}`), while `Exclude<string, "open">` simplifies straight back to `string`. Because `tsc --noEmit` cannot tell whether autocomplete survived a refactor, `inferredCompletions` guards the actual cursor output.
+
 ### 4. Never Game `--cost` by Erasing Compile-Time Verification
 
-It is trivially easy to make `--cost` drop to zero by casting (`as unknown as Schema.Codec<Foo>`), widening internal helpers to `Record<string, AnySchema>`, or duplicating disconnected runtime schemas and hand-written interfaces. **Do not do that.** Erasing typechecking defeats the entire purpose of TypeScript.
+**Problem:** You can drop `--cost` to zero with `as unknown as Schema.Codec<Foo>`, widening internal helpers to `Record<string, AnySchema>`, or duplicating disconnected runtime schemas and hand-written interfaces. All three erase typechecking and defeat TypeScript.
 
-Keep runtime definitions statically checked against one source of truth. When Effect's full `Schema.Codec` generic hierarchy is genuinely hot inside a large module with dozens of DTOs, use a thin structural wrapper (`CodecLike` + branded `OptionalCodec`) that still statically validates every field name, optionality, and value type against your domain interface:
+**Pattern:** Keep runtime definitions checked against a single domain interface. When Effect's full `Schema.Codec` generic hierarchy is genuinely hot inside a module with dozens of DTOs, use a thin structural wrapper (`CodecLike` + branded `OptionalCodec`) that still checks every field name, optionality, and value type:
 
 ```ts
 /** Minimal structural codec interface that avoids full Effect Schema.Codec variance overhead. */
@@ -95,17 +103,19 @@ export function defineStruct<T extends object>(fields: FieldShape<T>): CodecLike
 }
 ```
 
-In our `better-gh` GraphQL schema study, this pattern kept every schema field strictly verified against the domain interfaces while dropping exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249`.
+**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In the `better-gh` GraphQL schema study, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts.
 
 ### 5. Stopping Rules
 
-Do not optimize type instantiation counts indefinitely:
+**Problem:** Chasing ever-lower instantiation numbers wastes time after real ergonomics and check latency are already healthy.
 
-- Once **readability issues = `0`**,
-- **`surface` cost** is low (`< 1,000` instantiations per module), and
-- whole-repo `tsc --noEmit` check time is fast,
+**Pattern:** Stop optimizing once all three hold:
 
-**stop micro-optimizing `check` cost.** `surface` cost is paid by every downstream importer; `check` cost is paid once inside the defining module and only needs intervention when it indicates a runaway recursive type (`--max-check-instantiations`).
+- **Readability issues = `0`**
+- **Exported `surface` cost** is under `1,000` instantiations per module
+- **Whole-repo `tsc --noEmit`** check time is fast
+
+**Why it works:** Every downstream importer pays `surface` cost; only the defining module pays `check` cost. Only tune `check` cost when it signals a runaway recursive type (`--max-check-instantiations`).
 
 ---
 
@@ -113,7 +123,7 @@ Do not optimize type instantiation counts indefinitely:
 
 ### Bun Workspaces & Conditional `package.json` `exports`
 
-Workspace packages (such as `packages/*` or `battery/*`) often publish multiple conditional entrypoints (`convex`, `bun`, `types`, `default`). Passing a package directory or `package.json` to `typeprobe audit` discovers and audits every TypeScript export entrypoint automatically:
+Workspace packages (`packages/*`, `battery/*`) often publish multiple conditional entrypoints (`convex`, `bun`, `types`, `default`). Passing a package directory or `package.json` to `typeprobe audit` discovers and audits every TypeScript export entrypoint automatically:
 
 ```bash
 typeprobe audit packages/battery/auth packages/battery/billing --readable --no-any --cost --max-total-instantiations 10000
@@ -121,11 +131,11 @@ typeprobe audit packages/battery/auth packages/battery/billing --readable --no-a
 
 ### `@effect/tsgo`-Patched TS7 Binaries
 
-`typeprobe` always prefers the **target project's own `node_modules/typescript`** before falling back to `PATH` or bundled TS7. If your monorepo patches `node_modules/typescript` in-place with `@effect/tsgo` and sets `customConditions` (e.g. `["convex", "bun"]`) in `tsconfig.json`, `typeprobe` executes that exact patched compiler and resolves workspace imports identically to `tsc`.
+`typeprobe` resolves the **target project's own `node_modules/typescript`** before falling back to `PATH` or its bundled TS7 binary. When a monorepo patches `node_modules/typescript` in place with `@effect/tsgo` and configures `customConditions` (such as `["convex", "bun"]`) in `tsconfig.json`, `typeprobe` runs that exact patched compiler and resolves workspace imports identically to `tsc`.
 
 ### CI / Turborepo `validate` Gate
 
-Combine `tsc --noEmit`, your linter, and `typeprobe` in your validation script:
+Wire `typeprobe` next to `tsc --noEmit` and your linter in `package.json`:
 
 ```json
 {
@@ -141,7 +151,7 @@ Combine `tsc --noEmit`, your linter, and `typeprobe` in your validation script:
 
 ### Drop-in `AGENTS.md` Snippet
 
-Run `typeprobe guide --agents-md` to emit this concise snippet for repository agent instructions:
+Run `typeprobe guide --agents-md` to emit this 3-line block for coding-agent instructions:
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)

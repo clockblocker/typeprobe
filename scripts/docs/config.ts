@@ -1,0 +1,77 @@
+import type { NavGroup, PageDef } from "./types.ts";
+
+export const REPO_URL = "https://github.com/clockblocker/typeprobe";
+export const SITE_URL = "https://clockblocker.github.io/typeprobe/";
+
+export const PAGES: readonly PageDef[] = [
+	{
+		slug: "index",
+		source: "docs/index.md",
+		navLabel: "Overview",
+		section: "Start Here",
+		title: "typeprobe v5 — TypeScript 7+ & Effect 4+ Type-Surface Testguard",
+		description:
+			"TypeScript 7+ & Effect 4+ type-surface testguard CLI and async testing library — audit hover readability, instantiation budgets, PR type drift, and package APIs.",
+		isHome: true,
+	},
+	{
+		slug: "cli",
+		source: "docs/cli.md",
+		navLabel: "CLI Reference",
+		section: "Reference",
+		title: "CLI Reference — typeprobe v5",
+		description:
+			"Complete reference for audit, diff, hover, api, eval, and guide commands, flags, smart defaults, and JSON contracts.",
+		subItems: [
+			{ label: "audit", href: "./cli.html#typeprobe-audit" },
+			{ label: "diff", href: "./cli.html#typeprobe-diff" },
+			{ label: "hover", href: "./cli.html#typeprobe-hover" },
+			{ label: "api", href: "./cli.html#typeprobe-api" },
+			{ label: "eval", href: "./cli.html#typeprobe-eval" },
+			{ label: "guide", href: "./cli.html#typeprobe-guide" },
+		],
+	},
+	{
+		slug: "testing",
+		source: "docs/testing.md",
+		navLabel: "Testing Library",
+		section: "Reference",
+		title: "Testing Library (typeprobe/testing) — typeprobe v5",
+		description:
+			"Async bun:test assertions, completion locks, readability rules, fixture patterns, and Effect v4 Typeprobe service usage.",
+		subItems: [
+			{ label: "Target Selectors", href: "./testing.html#target-selectors" },
+			{ label: "Core Helpers", href: "./testing.html#core-helpers" },
+			{ label: "Readability Rules", href: "./testing.html#readability-rules-built-in-exemptions" },
+			{ label: "Effect v4 Service", href: "./testing.html#consuming-typeprobe-directly-in-effect-v4" },
+		],
+	},
+	{
+		slug: "type-craft",
+		source: "docs/type-craft.md",
+		navLabel: "Type-Craft Guide",
+		section: "Guides",
+		title: "Type-Craft & Monorepo Guide — typeprobe v5",
+		description:
+			"Type-craft patterns, stopping rules, CodecLike wrappers, Bun workspaces, conditional package exports, @effect/tsgo, and CI gates.",
+		subItems: [
+			{ label: "The 5 Rules", href: "./type-craft.html#the-5-type-craft-stopping-rules" },
+			{ label: "Monorepo Integration", href: "./type-craft.html#monorepo-integration" },
+		],
+	},
+	{
+		slug: "architecture",
+		source: "docs/architecture.md",
+		navLabel: "Architecture",
+		section: "Internals",
+		title: "Architecture & Compiler Model — typeprobe v5",
+		description:
+			"TS7-primary engine, virtual FS overlays, compiler binary resolution, lazy TS6 fresh-checker cost counting, and single-binary compilation.",
+	},
+];
+
+export const NAV_GROUPS: readonly NavGroup[] = [
+	{ label: "Start Here", slugs: ["index"] },
+	{ label: "Reference", slugs: ["cli", "testing"] },
+	{ label: "Guides & Internals", slugs: ["type-craft", "architecture"] },
+];

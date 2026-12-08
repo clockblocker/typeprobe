@@ -1,8 +1,11 @@
 # Testing Library (`typeprobe/testing`)
 
-`typeprobe/testing` ships clean `async` type-surface assertions for `bun:test` and Effect tests — no synchronous worker-thread (`Atomics.wait`) hacks, backed by a single shared idle-unref'd TS7 session per test process.
+`typeprobe/testing` provides `async` type-surface assertions for `bun:test` and Effect tests. There are no synchronous worker-thread (`Atomics.wait`) hacks — calls share one idle-`unref()`'d TS7 session per test process.
 
-> **Portability Rule:** If the target repository does **not** already depend on `typeprobe` in `package.json`, do **not** add a local `file:` or path dependency just to write tests (it breaks `bun install` on CI and other machines). Instead, run the `typeprobe` CLI (`audit --readable --no-any --cost`, `hover --completions --contains ...`, `eval --completions --contains ...`) or `tsc --noEmit` in tests (guarding CLI tests on `typeprobe` being on `PATH`). When a repo *does* depend on `typeprobe`, inspect its exact exports with `typeprobe api typeprobe/testing` or `typeprobe api typeprobe`.
+> **Portability Rule:** Never add a local `file:` or path dependency on `typeprobe` to a repo that does not already depend on it — it breaks `bun install` on CI and other machines.
+
+- **Repo does not depend on `typeprobe`**: gate types via the `typeprobe` CLI (`audit --readable --no-any --cost`, `hover --completions --contains ...`, `eval --completions --contains ...`) or `tsc --noEmit`, guarding CLI tests on `typeprobe` being on `PATH`.
+- **Repo depends on `typeprobe`**: import `typeprobe/testing` directly, and inspect its exact exports with `typeprobe api typeprobe/testing` or `typeprobe api typeprobe`.
 
 ## Quick Example (`bun:test`)
 
@@ -45,7 +48,7 @@ test("public types stay readable, autocomplete-safe, and cheap", async () => {
 
 ## Target Selectors
 
-Every helper accepts `file: TestingFile` (`string | URL` — prefer `import.meta.url` or `new URL("./fixture.ts", import.meta.url)` so paths work regardless of working directory) and a `TypeTarget`:
+Every helper takes `file: TestingFile` (`string | URL` — prefer `import.meta.url` or `new URL("./fixture.ts", import.meta.url)` so tests work from any working directory) and a `TypeTarget`:
 
 ```ts
 type TypeTarget =
@@ -69,13 +72,13 @@ Common selector options (`BaseSelectorOptions`):
 
 ### `expectType(file, selector)`
 
-Asserts one or more checks on a single target and returns `Promise<ExpectedType>` (`{ printed, metrics, cost? }`). Throws `TypeExpectationError` listing every failed check; on a single `printed` mismatch, sets `actual`, `expected`, and `showDiff: true` so test runners render a diff automatically.
+Asserts one or more checks on a single target and resolves to `Promise<ExpectedType>` (`{ printed, metrics, cost? }`). Throws `TypeExpectationError` listing every failed check; on a single `printed` mismatch, sets `actual`, `expected`, and `showDiff: true` so test runners render a diff automatically.
 
 | Check Option | Description |
 | --- | --- |
 | `printed` | Exact expected printed type string. |
 | `readable` | `true` (default rules) or a custom `ReadabilityRules` object. |
-| `noAny` | Fails if the printed type leaks `any` anywhere. |
+| `noAny` | Fail if the printed type leaks `any` anywhere. |
 | `maxChars` | Maximum printed character length. |
 | `maxNodes` | Maximum structural AST/token node count. |
 | `maxDepth` | Maximum bracket/generic nesting depth. |
@@ -84,7 +87,7 @@ Asserts one or more checks on a single target and returns `Promise<ExpectedType>
 
 ### `expectTypes(file, selector)`
 
-Batch-hovers an array of targets in one TS7 pass and optionally enforces a **combined single-checker group budget** (`maxInstantiations`, `maxTypes`) across the whole group, plus shared defaults (`project`, `full`, `sortUnions`, `readable`, `noAny`) that individual rows can override.
+Batch-hovers an array of targets in one TS7 pass. Supports shared defaults (`project`, `full`, `sortUnions`, `readable`, `noAny`) that individual rows can override, plus an optional **combined single-checker group budget** (`maxInstantiations`, `maxTypes`) across all rows.
 
 ```ts
 const result = await expectTypes(mod, {
@@ -106,7 +109,7 @@ const result = await expectTypes(mod, {
 
 ### `inferredCompletions(file, selector)`
 
-Returns `Promise<string[]>` containing every completion name TypeScript 7 offers at a cursor. Essential for guarding human autosuggest (such as open literal unions `"open" | "closed" | (string & {})`).
+Returns `Promise<string[]>` with every completion name TS7 suggests at a cursor. Use it to lock autocomplete on open literal unions like `"open" | "closed" | (string & {})`.
 
 ```ts
 // Cursor placed right after `text` by default (`cursor: "end"`)
@@ -140,9 +143,9 @@ const byTarget = await inferredTypeCost(mod, {
 ### `inferredTypeIssues`, `typeReadabilityIssues`, `computeTypeMetrics`
 
 - `await inferredTypeIssues(file, { ...target, rules? })` — hovers the target and returns `ReadabilityIssue[]`.
-- `typeReadabilityIssues(printed, rules?)` — pure synchronous analyzer over any printed type string (uses TS7's scanner so string literals are never misread as type syntax).
+- `typeReadabilityIssues(printed, rules?)` — pure synchronous analyzer over a printed type string (uses TS7's scanner so string literals are never misread as type syntax).
 - `computeTypeMetrics(printed)` — returns deterministic `{ chars, nodes, depth, unionMembers, intersections }`.
-- `DEFAULT_UTILITY_TYPES` — exported list of default flagged unresolved utility types (`Omit`, `Pick`, `Partial`, `Required`, `Readonly`, `Exclude`, `Extract`, `NonNullable`, `ReturnType`, `Parameters`, `ConstructorParameters`, `InstanceType`, `Awaited`, `ThisParameterType`, `OmitThisParameter`).
+- `DEFAULT_UTILITY_TYPES` — default list of flagged unresolved utility types (`Omit`, `Pick`, `Partial`, `Required`, `Readonly`, `Exclude`, `Extract`, `NonNullable`, `ReturnType`, `Parameters`, `ConstructorParameters`, `InstanceType`, `Awaited`, `ThisParameterType`, `OmitThisParameter`).
 
 ---
 
@@ -161,11 +164,11 @@ export interface ReadabilityRules {
 }
 ```
 
-Built-in exemptions prevent common false positives:
+Built-in exemptions avoid common false positives:
 
 - **Autocomplete-preserving empty intersections**: `string & {}` and `number & {}` are never flagged as `object-intersection`.
-- **Readonly broad-key dictionaries**: `Readonly<Record<K, V>>` where `K` is `string`, `number`, `symbol`, `PropertyKey`, or a union thereof (e.g. `Readonly<Record<string, string>>`) is exempt from `utility-type`, while `Readonly<User>`, `Readonly<Record<"a" | "b", string>>`, and nested `Readonly<Record<string, Omit<User, "id">>>` are still flagged.
-- **Effect v4 `Data.TaggedError` shapes**: `YieldableError & { readonly _tag: "..."; } & Readonly<{ ... }>` generated by `Data.TaggedError` is exempt from both `object-intersection` and `utility-type` on its outer wrapper, while real leaks nested inside its payload fields (`Omit<User, "id">`, `User & { extra: string }`) or outside `Data.TaggedError` are still flagged.
+- **Readonly broad-key dictionaries**: `Readonly<Record<K, V>>` where `K` is `string`, `number`, `symbol`, `PropertyKey`, or a union thereof (e.g. `Readonly<Record<string, string>>`) is exempt from `utility-type`. `Readonly<User>`, `Readonly<Record<"a" | "b", string>>`, and nested `Readonly<Record<string, Omit<User, "id">>>` are still flagged.
+- **Effect v4 `Data.TaggedError` wrappers**: `YieldableError & { readonly _tag: "..."; } & Readonly<{ ... }>` is exempt on its outer wrapper, while leaks nested inside payload fields (`Omit<User, "id">`, `User & { extra: string }`) or outside `Data.TaggedError` are still flagged.
 - **Deferred generic parameters**: `Omit<T, "id">` inside `<T>(x: T) => Omit<T, "id">` is exempt because `T` is an in-scope type parameter that TypeScript cannot resolve yet.
 - **Allowlist**: pass `allow: ['string & { readonly __brand: "UserId"; }']` for intentional branded types.
 
@@ -173,7 +176,7 @@ Built-in exemptions prevent common false positives:
 
 ## Fixture File Pattern (`declare const`)
 
-Keep type-surface tests fast and free of runtime side effects by putting cursor and type probes in a `.ts` fixture file using `declare const`:
+Keep type-surface tests free of runtime side effects by putting type and cursor probes in a `.ts` fixture file using `declare const`:
 
 ```ts
 // test/fixtures/status.fixture.ts
@@ -185,7 +188,7 @@ declare const probe: Status;
 const _completionProbe: Status = "";
 ```
 
-Because nothing in the fixture needs to execute at runtime, `bun:test` never imports it — `typeprobe/testing` reads it statically through TS7.
+Nothing in the fixture runs at runtime — `bun:test` never imports it, and `typeprobe/testing` reads it statically through TS7.
 
 ---
 
@@ -210,15 +213,24 @@ const program = Effect.gen(function* () {
 const passed = await Effect.runPromise(program.pipe(Effect.provide(TypeprobeLive)));
 ```
 
-Key fields on `AuditOutput` (verify any field via `typeprobe api typeprobe AuditOutput AuditFile AuditSymbol`):
+Key fields on `AuditOutput` (inspect full schemas via `typeprobe api typeprobe AuditOutput AuditFile AuditSymbol`):
 
-- `output.passed` (`boolean`), `output.violations` (`readonly AuditViolation[]`), `output.files` (`readonly AuditFile[]`), `output.projectCost?`
-- `output.files[i]`: `file`, `totals` (`{ symbols, issues, chars, nodes, maxDepth, maxUnion }`), `combinedCost?` (`{ instantiations, types }` — exported surface cost), `checkCost?` (`{ instantiations, types }` — body check cost), `symbols` (`readonly AuditSymbol[]`)
-- `output.files[i].symbols[j]`: `name`, `kind`, `exported`, `line`, `column`, `definedIn?`, `signature`, `issues`, `metrics`, `cost?` (`{ instantiations, types }`)
+| Path | Type / Shape | Notes |
+| --- | --- | --- |
+| `output.passed` | `boolean` | `true` when every requested gate passed. |
+| `output.violations` | `readonly AuditViolation[]` | Failed gate checks across all audited files. |
+| `output.files` | `readonly AuditFile[]` | Per-file audit reports. |
+| `output.projectCost?` | whole-project diagnostics | Present when `--project-cost` is enabled. |
+| `file.file` | `string` | Audited source file path. |
+| `file.totals` | `{ symbols, issues, chars, nodes, maxDepth, maxUnion }` | Aggregated structural metrics for the file. |
+| `file.combinedCost?` | `{ instantiations, types }` | Combined exported `surface` instantiation cost. |
+| `file.checkCost?` | `{ instantiations, types }` | Fresh-checker implementation body `check` cost. |
+| `file.symbols` | `readonly AuditSymbol[]` | Audited declarations for the file. |
+| `symbol.*` | `name`, `kind`, `exported`, `line`, `column`, `definedIn?`, `signature`, `issues`, `metrics`, `cost?` | Per-symbol hover signature, readability issues, metrics, and optional `{ instantiations, types }`. |
 
 ---
 
 ## CI Integration Tips
 
-- **Prefer in-process `typeprobe/testing` for test suites**: all `expectType` / `inferredCompletions` calls in a test run share one warm TS7 session (whose child process is automatically `unref()`'d on exit) and an mtime-checked TS6 program cache per `tsconfig.json`.
-- **Batch CLI calls in CI**: if gating from shell scripts, pass multiple package directories or files to a single `typeprobe audit pkgA pkgB --readable --cost` invocation rather than spawning one subprocess per file.
+- **Use `typeprobe/testing` in test suites**: every `expectType` and `inferredCompletions` call in a run shares one warm TS7 session (auto-`unref()`'d on exit) and an mtime-checked TS6 program cache per `tsconfig.json`.
+- **Batch CLI invocations in shell gates**: pass multiple packages or files to one `typeprobe audit pkgA pkgB --readable --cost` call instead of spawning a subprocess per file.

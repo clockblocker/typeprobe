@@ -188,6 +188,13 @@ export const ApiExportSchema = Schema.Struct({
 	kind: Schema.String,
 	signature: Schema.String,
 	overloads: Schema.optionalKey(Schema.Array(Schema.String)),
+	hiddenOverloads: Schema.optionalKey(Schema.Number),
+	interfaceSignature: Schema.optionalKey(Schema.String),
+	classSignature: Schema.optionalKey(Schema.String),
+	typeSignature: Schema.optionalKey(Schema.String),
+	namespaceSummary: Schema.optionalKey(Schema.String),
+	namespaceMembers: Schema.optionalKey(Schema.Array(Schema.String)),
+	location: Schema.optionalKey(Schema.String),
 	documentation: Schema.optionalKey(Schema.String),
 });
 export type ApiExport = Schema.Schema.Type<typeof ApiExportSchema>;
@@ -199,9 +206,29 @@ export const ApiOutputSchema = Schema.Struct({
 	totalExports: Schema.Number,
 	matchedExports: Schema.Number,
 	truncated: Schema.Boolean,
+	subpaths: Schema.optionalKey(Schema.Array(Schema.String)),
 	exports: Schema.Array(ApiExportSchema),
 });
 export type ApiOutput = Schema.Schema.Type<typeof ApiOutputSchema>;
+
+export const EvalDiagnosticSchema = Schema.Struct({
+	line: Schema.Number,
+	column: Schema.Number,
+	code: Schema.Number,
+	category: Schema.Literals(["error", "warning", "suggestion", "message"]),
+	message: Schema.String,
+});
+export type EvalDiagnostic = Schema.Schema.Type<typeof EvalDiagnosticSchema>;
+
+export const EvalOutputSchema = Schema.Struct({
+	compiler: CompilerInfoSchema,
+	resolvedFrom: Schema.String,
+	diagnostics: Schema.Array(EvalDiagnosticSchema),
+	errorCount: Schema.Number,
+	symbols: Schema.Array(AuditSymbolSchema),
+	passed: Schema.Boolean,
+});
+export type EvalOutput = Schema.Schema.Type<typeof EvalOutputSchema>;
 
 export const CompletionEntrySchema = Schema.Struct({
 	name: Schema.String,

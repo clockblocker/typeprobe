@@ -1,10 +1,169 @@
 import fs from "node:fs";
 import path from "node:path";
 import { FileNotFoundError } from "../errors.ts";
+import { nameDistance } from "./candidates.ts";
 
 const TS_EXT_RE = /\.[cm]?tsx?$/i;
+const SOURCE_OR_DTS_RE = /\.[cm]?[jt]sx?$/i;
 const TEST_FILE_RE =
 	/(?:^|[\\/])(?:__tests__|\.test\.|\.spec\.|test[\\/])|\.(?:test|spec)\.[cm]?tsx?$/i;
+
+export interface PackageExportEntry {
+	readonly subpath: string;
+	readonly target: string;
+	readonly resolvedPath: string;
+}
+
+/**
+ * Parse a `package.json`'s `"exports"` (or `module`/`main`/`types`) into a flat
+ * list of `(subpath, target, resolvedPath)` entries. Prefers TypeScript / `.d.ts`
+ * targets inside conditional export maps (`types`, `bun`, `convex`, `import`, `default`).
+ */
+export function readPackageExportMap(packageJsonPath: string): {
+	readonly name?: string;
+	readonly dir: string;
+	readonly entries: PackageExportEntry[];
+} {
+	const dir = path.dirname(packageJsonPath);
+	let pkg: Record<string, unknown>;
+	try {
+		pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as Record<string, unknown>;
+	} catch {
+		return { dir, entries: [] };
+	}
+
+	const pkgName = typeof pkg.name === "string" ? pkg.name : undefined;
+	const entries: PackageExportEntry[] = [];
+
+	const pickTarget = (val: unknown): string | undefined => {
+		if (typeof val === "string") return val;
+		if (Array.isArray(val)) {
+			for (const item of val) {
+				const found = pickTarget(item);
+				if (found) return found;
+			}
+			return undefined;
+		}
+		if (typeof val === "object" && val !== null) {
+			const obj = val as Record<string, unknown>;
+			// Prefer source/types conditions first
+			for (const key of ["types", "bun", "source", "import", "default"]) {
+				if (key in obj) {
+					const found = pickTarget(obj[key]);
+					if (found) return found;
+				}
+			}
+			for (const child of Object.values(obj)) {
+				const found = pickTarget(child);
+				if (found) return found;
+			}
+		}
+		return undefined;
+	};
+
+	const exp = pkg.exports;
+	if (typeof exp === "string") {
+		entries.push({ subpath: ".", target: exp, resolvedPath: path.resolve(dir, exp) });
+	} else if (typeof exp === "object" && exp !== null && !Array.isArray(exp)) {
+		const obj = exp as Record<string, unknown>;
+		const keys = Object.keys(obj);
+		const hasSubpaths = keys.some((k) => k === "." || k.startsWith("./"));
+		if (hasSubpaths) {
+			for (const [subpath, val] of Object.entries(obj)) {
+				if (subpath.endsWith(".json")) continue;
+				const target = pickTarget(val);
+				if (!target || target.endsWith(".json")) continue;
+				entries.push({
+					subpath,
+					target,
+					resolvedPath: path.resolve(dir, target),
+				});
+			}
+		} else {
+			const target = pickTarget(obj);
+			if (target) {
+				entries.push({ subpath: ".", target, resolvedPath: path.resolve(dir, target) });
+			}
+		}
+	}
+
+	if (entries.length === 0) {
+		for (const field of ["types", "typings", "module", "main"]) {
+			const val = pkg[field];
+			if (typeof val === "string" && SOURCE_OR_DTS_RE.test(val)) {
+				entries.push({
+					subpath: ".",
+					target: val,
+					resolvedPath: path.resolve(dir, val),
+				});
+				break;
+			}
+		}
+	}
+
+	return { ...(pkgName ? { name: pkgName } : {}), dir, entries };
+}
+
+/** Find the nearest `package.json` walking upward from `startDir`. */
+export function findNearestPackageJson(startDir: string): string | undefined {
+	let current = path.resolve(startDir);
+	// Walk up even if intermediate directories don't exist yet
+	while (!fs.existsSync(current)) {
+		const parent = path.dirname(current);
+		if (parent === current) return undefined;
+		current = parent;
+	}
+	if (fs.statSync(current).isFile()) current = path.dirname(current);
+	for (;;) {
+		const candidate = path.join(current, "package.json");
+		if (fs.existsSync(candidate)) return candidate;
+		const parent = path.dirname(current);
+		if (parent === current) return undefined;
+		current = parent;
+	}
+}
+
+/** Rank `package.json` exports closest to a failed path or subpath query. */
+export function suggestPackageExports(
+	packageJsonPath: string,
+	query: string,
+	options?: { readonly prefixName?: string; readonly limit?: number },
+): string[] {
+	const { entries } = readPackageExportMap(packageJsonPath);
+	if (entries.length === 0) return [];
+	const q = query.replace(/\\/g, "/").toLowerCase();
+	const qSegments = q
+		.split("/")
+		.map((s) => s.replace(/\.[cm]?[jt]sx?$/, ""))
+		.filter((s) => s.length > 0 && s !== "src" && s !== "index");
+	const qBase = path.posix.basename(q).replace(/\.[cm]?[jt]sx?$/, "");
+
+	const scored = entries.map((entry) => {
+		const sub = entry.subpath.toLowerCase();
+		const subName = sub.replace(/^\.\//, "");
+		const tgt = entry.target.toLowerCase();
+		const label = options?.prefixName
+			? entry.subpath === "."
+				? options.prefixName
+				: `${options.prefixName}/${entry.subpath.replace(/^\.\//, "")}`
+			: `${entry.subpath} -> ${entry.target}`;
+		let score = Math.min(
+			nameDistance(sub, q),
+			nameDistance(tgt, q),
+			qBase ? nameDistance(subName, qBase) : 99,
+		);
+		if (sub !== "." && qSegments.some((seg) => seg === subName || subName.includes(seg))) {
+			score -= 20;
+		} else if (sub !== "." && q.includes(subName)) {
+			score -= 10;
+		}
+		if (qBase && qBase !== "index" && tgt.includes(qBase)) score -= 8;
+		return { label, score };
+	});
+
+	scored.sort((a, b) => a.score - b.score || a.label.localeCompare(b.label));
+	return scored.slice(0, options?.limit ?? 5).map((s) => s.label);
+}
 
 /**
  * Resolve `typeprobe audit` inputs into a deduplicated list of absolute `.ts`/`.tsx`/`.mts`/`.cts` file paths.

@@ -2,7 +2,7 @@ import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { renderAuditCompact } from "../../format/render.ts";
 import { AuditOutputSchema, encodeJson } from "../../schema.ts";
-import { Typeprobe } from "../../services/Typeprobe.ts";
+import { type AuditSortMode, Typeprobe } from "../../services/Typeprobe.ts";
 import { emitStdout, readSharedConfig } from "../shared.ts";
 
 export const auditCommand = Command.make(
@@ -82,10 +82,16 @@ export const auditCommand = Command.make(
 				"Repeatable exact printed fragment to allowlist in readability checks.",
 			),
 		),
-		sort: Flag.Literals("sort", ["source", "name", "cost"]).pipe(
-			Flag.withDefault("source" as const),
+		sort: Flag.Literals("sort", ["source", "name", "cost", "chars", "size"]).pipe(
+			Flag.optional,
 			Flag.withDescription(
-				"Sort symbols within each file by source order, name, or cost/complexity.",
+				"Sort order: source, name, cost, chars/size (default: cost with --cost, chars when > --top, else source; issues always first).",
+			),
+		),
+		top: Flag.Int("top").pipe(
+			Flag.withDefault(30),
+			Flag.withDescription(
+				"Max symbols printed per file in compact mode (default 30; 0 = all; JSON always emits all).",
 			),
 		),
 		sortUnions: Flag.Boolean("sort-unions").pipe(
@@ -101,6 +107,7 @@ export const auditCommand = Command.make(
 		Effect.gen(function* () {
 			const shared = yield* readSharedConfig;
 			const tp = yield* Typeprobe;
+			const top = Math.max(0, config.top);
 			const output = yield* tp.audit(config.inputs, {
 				project: shared.project,
 				includeAll: config.all,
@@ -115,7 +122,8 @@ export const auditCommand = Command.make(
 				maxTypes: Option.getOrUndefined(config.maxTypes),
 				maxTotalInstantiations: Option.getOrUndefined(config.maxTotalInstantiations),
 				allow: config.allow,
-				sort: config.sort,
+				sort: Option.getOrUndefined(config.sort) as AuditSortMode | undefined,
+				top,
 				sortUnions: config.sortUnions,
 				full: true,
 			});
@@ -126,6 +134,7 @@ export const auditCommand = Command.make(
 				yield* emitStdout(
 					renderAuditCompact(output, {
 						maxChars: config.full ? 0 : 320,
+						top,
 					}),
 				);
 			}

@@ -10,12 +10,14 @@ export const apiCommand = Command.make(
 	{
 		specifier: Argument.String("specifier").pipe(
 			Argument.withDescription(
-				"Installed package specifier (e.g. effect/Schema, effect/cli, @effect/platform-bun) or local .ts file.",
+				"Installed package specifier (e.g. effect/Schema, effect/cli), package directory, or local .ts file.",
 			),
 		),
-		symbol: Argument.String("symbol").pipe(
-			Argument.optional,
-			Argument.withDescription("Optional export name to inspect in detail."),
+		symbols: Argument.String("symbols").pipe(
+			Argument.atLeast(0),
+			Argument.withDescription(
+				"Optional export name(s) to inspect in ONE session (supports dotted drill-down like Struct.Fields, Command.make, Codec.pipe).",
+			),
 		),
 		grep: Flag.String("grep").pipe(
 			Flag.withAlias("g"),
@@ -25,11 +27,19 @@ export const apiCommand = Command.make(
 		limit: Flag.Int("limit").pipe(
 			Flag.withAlias("n"),
 			Flag.optional,
-			Flag.withDescription("Max exports to print (default 40; 0 for all)."),
+			Flag.withDescription("Max exports to print in listing mode (default 40; 0 for all)."),
+		),
+		inherited: Flag.Boolean("inherited").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription(
+				"Include inherited interface/class members (default: own declared members only).",
+			),
 		),
 		full: Flag.Boolean("full").pipe(
 			Flag.withDefault(false),
-			Flag.withDescription("Disable signature truncation and show all overloads."),
+			Flag.withDescription(
+				"Disable listing truncation; with dotted member drill-down (e.g. Codec.pipe --full), expand all overloads.",
+			),
 		),
 		docs: Flag.Boolean("docs").pipe(
 			Flag.withAlias("d"),
@@ -41,11 +51,13 @@ export const apiCommand = Command.make(
 		Effect.gen(function* () {
 			const shared = yield* readSharedConfig;
 			const tp = yield* Typeprobe;
+			const targeted = config.symbols.length > 0;
 			const output = yield* tp.api(config.specifier, {
-				symbol: Option.getOrUndefined(config.symbol),
+				symbols: config.symbols,
 				grep: Option.getOrUndefined(config.grep),
 				limit: Option.getOrUndefined(config.limit),
-				full: config.full,
+				full: config.full ? true : undefined,
+				inherited: config.inherited,
 				includeDocs: config.docs,
 				project: shared.project,
 			});
@@ -54,10 +66,10 @@ export const apiCommand = Command.make(
 				yield* emitStdout(encodeJson(ApiOutputSchema, output));
 				return;
 			}
-			yield* emitStdout(renderApiCompact(output, { full: config.full }));
+			yield* emitStdout(renderApiCompact(output, { full: config.full, targeted }));
 		}),
 ).pipe(
 	Command.withDescription(
-		"Explore TS7-resolved exported signatures of an installed package (e.g. effect/Schema) or local module.",
+		"Explore TS7-resolved exported signatures of an installed package (e.g. effect/Schema), package dir, or local module.",
 	),
 );

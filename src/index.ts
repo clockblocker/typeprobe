@@ -35,8 +35,10 @@ export * from "./schema.ts";
 export {
 	type ApiOptions,
 	type AuditOptions,
+	type AuditSortMode,
 	type CompletionQuery,
 	type DiffOptions,
+	type EvalOptions,
 	type HoverCommandOptions,
 	makeTypeprobeService,
 	Typeprobe,

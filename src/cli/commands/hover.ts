@@ -21,13 +21,13 @@ export const hoverCommand = Command.make(
 		readable: Flag.Boolean("readable").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Run readability linter (utility-type, object-intersection, truncation).",
+				"Gate: exit 1 if any hovered type has readability issues (readability issues and metrics are always reported).",
 			),
 		),
 		cost: Flag.Boolean("cost").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Measure deterministic per-symbol { instantiations, types } (lazy TS6 checker) and structural metrics.",
+				"Measure deterministic per-symbol { instantiations, types } (lazy TS6 checker).",
 			),
 		),
 		docs: Flag.Boolean("docs").pipe(
@@ -57,18 +57,29 @@ export const hoverCommand = Command.make(
 				sortUnions: config.sortUnions,
 				readable: config.readable,
 				includeCost: config.cost,
-				includeMetrics: config.cost,
+				includeMetrics: true,
 			});
 
 			if (shared.format === "json") {
 				yield* emitStdout(encodeJson(HoverOutputSchema, output));
-				return;
+			} else {
+				yield* emitStdout(
+					renderHoverCompact(output, {
+						maxChars: Math.max(0, config.maxChars),
+						full: config.full,
+						showOkReadability: config.readable,
+					}),
+				);
 			}
-			yield* emitStdout(
-				renderHoverCompact(output, {
-					maxChars: Math.max(0, config.maxChars),
-					full: config.full,
-				}),
-			);
+
+			if (config.readable && output.results.some((r) => (r.issues?.length ?? 0) > 0)) {
+				yield* Effect.sync(() => {
+					process.exitCode = 1;
+				});
+			}
 		}),
-).pipe(Command.withDescription("Inspect 1 or many symbol/token types in one warm TS7 session."));
+).pipe(
+	Command.withDescription(
+		"Inspect 1 or many symbol/token types in one warm TS7 session (always reports metrics & readability issues).",
+	),
+);

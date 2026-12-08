@@ -1,5 +1,12 @@
 import path from "node:path";
-import type { ApiOutput, AuditOutput, DiffOutput, HoverOutput, HoverResult } from "../schema.ts";
+import type {
+	ApiOutput,
+	AuditOutput,
+	DiffOutput,
+	EvalOutput,
+	HoverOutput,
+	HoverResult,
+} from "../schema.ts";
 
 export const DEFAULT_MAX_CHARS = 4000;
 const MAX_LISTED_OVERLOADS = 3;
@@ -35,7 +42,12 @@ function fmtNum(n: number): string {
 
 function renderSingleHover(
 	res: HoverResult,
-	options: { readonly maxChars: number; readonly full: boolean; readonly multi: boolean },
+	options: {
+		readonly maxChars: number;
+		readonly full: boolean;
+		readonly multi: boolean;
+		readonly showOkReadability: boolean;
+	},
 ): string {
 	const lines: string[] = [];
 	const loc = `${relPath(res.file)}:${res.line}:${res.column}`;
@@ -115,17 +127,13 @@ function renderSingleHover(
 		lines.push(`metrics: ${parts.join(", ")}`);
 	}
 
-	if (res.issues) {
-		if (res.issues.length === 0) {
-			lines.push("readability: ok");
-		} else {
-			lines.push(
-				`readability: ${res.issues.length} issue${res.issues.length === 1 ? "" : "s"}`,
-			);
-			for (const issue of res.issues) {
-				lines.push(`  ! [${issue.rule}] ${issue.message}`);
-			}
+	if (res.issues && res.issues.length > 0) {
+		lines.push(`readability: ${res.issues.length} issue${res.issues.length === 1 ? "" : "s"}`);
+		for (const issue of res.issues) {
+			lines.push(`  ! [${issue.rule}] ${issue.message}`);
 		}
+	} else if (options.showOkReadability) {
+		lines.push("readability: ok");
 	}
 
 	return lines.join("\n");
@@ -133,21 +141,27 @@ function renderSingleHover(
 
 export function renderHoverCompact(
 	output: HoverOutput,
-	options: { readonly maxChars?: number; readonly full?: boolean } = {},
+	options: {
+		readonly maxChars?: number;
+		readonly full?: boolean;
+		readonly showOkReadability?: boolean;
+	} = {},
 ): string {
 	const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
 	const full = options.full ?? false;
 	const multi = output.results.length > 1;
+	const showOkReadability = options.showOkReadability ?? false;
 	return output.results
-		.map((res) => renderSingleHover(res, { maxChars, full, multi }))
+		.map((res) => renderSingleHover(res, { maxChars, full, multi, showOkReadability }))
 		.join("\n\n");
 }
 
 export function renderAuditCompact(
 	output: AuditOutput,
-	options: { readonly maxChars?: number } = {},
+	options: { readonly maxChars?: number; readonly top?: number } = {},
 ): string {
 	const maxChars = options.maxChars ?? 320;
+	const top = options.top ?? 30;
 	const sections: string[] = [];
 
 	for (const f of output.files) {
@@ -170,7 +184,8 @@ export function renderAuditCompact(
 			);
 		}
 
-		for (const sym of f.symbols) {
+		const visible = top > 0 && f.symbols.length > top ? f.symbols.slice(0, top) : f.symbols;
+		for (const sym of visible) {
 			const sig = capText(sym.signature, maxChars);
 			const costBadge = sym.cost
 				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types]`
@@ -182,6 +197,12 @@ export function renderAuditCompact(
 			for (const issue of sym.issues) {
 				lines.push(`    ! [${issue.rule}] ${issue.message}`);
 			}
+		}
+
+		if (visible.length < f.symbols.length) {
+			lines.push(
+				`  … and ${f.symbols.length - visible.length} more symbols (pass --top 0 for all)`,
+			);
 		}
 
 		sections.push(lines.join("\n"));
@@ -259,13 +280,22 @@ export function renderDiffCompact(output: DiffOutput): string {
 
 export function renderApiCompact(
 	output: ApiOutput,
-	options: { readonly maxChars?: number; readonly full?: boolean } = {},
+	options: {
+		readonly maxChars?: number;
+		readonly full?: boolean;
+		readonly targeted?: boolean;
+	} = {},
 ): string {
-	const maxChars = options.maxChars ?? 360;
+	const targeted = options.targeted ?? false;
 	const full = options.full ?? false;
+	const cap = full || targeted ? 0 : (options.maxChars ?? 360);
+
 	const lines = [
 		`# ${output.specifier} (${output.matchedExports}/${output.totalExports} exports)`,
 	];
+	if (output.subpaths?.length) {
+		lines.push(`subpaths: ${output.subpaths.join(", ")}`);
+	}
 
 	if (output.exports.length === 0) {
 		lines.push("No matching exports.");
@@ -273,19 +303,50 @@ export function renderApiCompact(
 	}
 
 	for (const exp of output.exports) {
-		const sig = capText(exp.signature, full ? 0 : maxChars);
+		const sig = capText(exp.signature, cap);
+		const locSuffix = targeted && exp.location ? ` — ${exp.location}` : "";
 		lines.push(
-			`- ${exp.name} (${exp.kind}): ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
+			`- ${exp.name} (${exp.kind}${locSuffix}): ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
 		);
+
 		if (exp.overloads?.length) {
 			const show = full ? exp.overloads.length : Math.min(exp.overloads.length, 2);
 			for (let i = 0; i < show; i++) {
-				const ov = capText(exp.overloads[i]!, full ? 0 : maxChars);
+				const ov = capText(exp.overloads[i]!, cap);
 				lines.push(`    overload: ${ov.text}${ov.truncated ? " …" : ""}`);
 			}
-			if (exp.overloads.length > show) {
-				lines.push(`    … +${exp.overloads.length - show} more overloads (pass --full)`);
+			const hidden = (exp.hiddenOverloads ?? 0) + (exp.overloads.length - show);
+			if (hidden > 0) {
+				lines.push(
+					`    (+${hidden} more overload${hidden === 1 ? "" : "s"}; pass ${exp.name} --full)`,
+				);
 			}
+		} else if (exp.hiddenOverloads && exp.hiddenOverloads > 0) {
+			lines.push(
+				`    (+${exp.hiddenOverloads} more overload${exp.hiddenOverloads === 1 ? "" : "s"}; pass ${exp.name} --full)`,
+			);
+		}
+
+		if (exp.interfaceSignature) {
+			const iface = capText(exp.interfaceSignature, cap);
+			lines.push(
+				`    interface: ${iface.text}${iface.truncated ? ` … (${fmtNum(iface.total)} chars)` : ""}`,
+			);
+		}
+		if (exp.classSignature) {
+			const cls = capText(exp.classSignature, cap);
+			lines.push(
+				`    class: ${cls.text}${cls.truncated ? ` … (${fmtNum(cls.total)} chars)` : ""}`,
+			);
+		}
+		if (exp.typeSignature) {
+			const ty = capText(exp.typeSignature, cap);
+			lines.push(
+				`    type: ${ty.text}${ty.truncated ? ` … (${fmtNum(ty.total)} chars)` : ""}`,
+			);
+		}
+		if (exp.namespaceSummary) {
+			lines.push(`    ${exp.namespaceSummary}`);
 		}
 		if (exp.documentation) {
 			lines.push(`    docs: ${exp.documentation.replace(/\r?\n/g, " ")}`);
@@ -295,9 +356,50 @@ export function renderApiCompact(
 	if (output.truncated) {
 		const remaining = output.matchedExports - output.exports.length;
 		lines.push(
-			`… ${remaining} more exports; narrow with --grep <pattern>, pass [symbol], or use --limit 0.`,
+			`… ${remaining} more exports; narrow with --grep <pattern>, pass symbol names, or use --limit 0.`,
 		);
 	}
 
 	return lines.join("\n");
+}
+
+export function renderEvalCompact(
+	output: EvalOutput,
+	options: { readonly maxChars?: number } = {},
+): string {
+	const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
+	const sections: string[] = [];
+
+	if (output.diagnostics.length > 0) {
+		const dLines = [
+			`## Diagnostics (${output.errorCount} error${output.errorCount === 1 ? "" : "s"})`,
+			...output.diagnostics.map(
+				(d) => `eval:${d.line}:${d.column} ${d.category} TS${d.code}: ${d.message}`,
+			),
+		];
+		sections.push(dLines.join("\n"));
+	}
+
+	if (output.symbols.length > 0) {
+		const sLines = ["## Inferred Types"];
+		for (const sym of output.symbols) {
+			const sig = capText(sym.signature, maxChars);
+			const badge = sym.cost
+				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types]`
+				: ` [${sym.metrics.nodes}n/d${sym.metrics.depth}]`;
+			sLines.push(
+				`- ${sym.name} (${sym.kind}, L${sym.line})${badge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
+			);
+			for (const issue of sym.issues) {
+				sLines.push(`    ! [${issue.rule}] ${issue.message}`);
+			}
+		}
+		sections.push(sLines.join("\n"));
+	}
+
+	if (sections.length === 0) {
+		return "OK (no diagnostics, no top-level declarations).";
+	}
+
+	return sections.join("\n\n");
 }

@@ -105,11 +105,19 @@ function createLibAwareHost(
 	options: TS6.CompilerOptions,
 	embeddedLibs: Map<string, string> | null,
 	diskLibDir: string | null,
+	virtualFiles?: ReadonlyMap<string, string>,
 ): TS6.CompilerHost {
 	const host = ts.createCompilerHost(options);
 	const origFileExists = host.fileExists.bind(host);
 	const origReadFile = host.readFile.bind(host);
 	const origGetSourceFile = host.getSourceFile.bind(host);
+
+	const resolveVirtual = (fileName: string): string | undefined => {
+		if (!virtualFiles || virtualFiles.size === 0) return undefined;
+		const key = path.resolve(fileName).replace(/\\/g, "/");
+		const norm = process.platform === "win32" ? key.toLowerCase() : key;
+		return virtualFiles.get(norm);
+	};
 
 	const resolveLibContent = (fileName: string): string | undefined => {
 		const normalized = fileName.replace(/\\/g, "/");
@@ -136,15 +144,22 @@ function createLibAwareHost(
 		return diskLibDir ? path.join(diskLibDir, base) : `${VIRTUAL_LIB_DIR}/${base}`;
 	};
 	host.fileExists = (fileName) => {
+		if (resolveVirtual(fileName) !== undefined) return true;
 		if (resolveLibContent(fileName) !== undefined) return true;
 		return origFileExists(fileName);
 	};
 	host.readFile = (fileName) => {
+		const vText = resolveVirtual(fileName);
+		if (vText !== undefined) return vText;
 		const libText = resolveLibContent(fileName);
 		if (libText !== undefined) return libText;
 		return origReadFile(fileName);
 	};
 	host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNew) => {
+		const vText = resolveVirtual(fileName);
+		if (vText !== undefined) {
+			return ts.createSourceFile(fileName, vText, languageVersionOrOptions, true);
+		}
 		const libText = resolveLibContent(fileName);
 		if (libText !== undefined) {
 			return ts.createSourceFile(fileName, libText, languageVersionOrOptions, true);
@@ -160,14 +175,16 @@ function getCachedProgram(
 	project: string | undefined,
 	embeddedLibs: Map<string, string> | null,
 	diskLibDir: string | null,
+	virtualFiles?: ReadonlyMap<string, string>,
 ): CachedProgram {
 	const fileDir = path.dirname(entryFileAbs);
 	const tsconfigPath = project
 		? path.resolve(process.cwd(), project)
 		: (ts.findConfigFile(fileDir, ts.sys.fileExists, "tsconfig.json") ?? undefined);
+	const hasVirtual = Boolean(virtualFiles && virtualFiles.size > 0);
 	const key = tsconfigPath ? `${tsconfigPath}\0${entryFileAbs}` : entryFileAbs;
 
-	const existing = programCache.get(key);
+	const existing = hasVirtual ? undefined : programCache.get(key);
 	if (existing && isCacheFresh(existing)) {
 		programCache.delete(key);
 		programCache.set(key, existing);
@@ -209,7 +226,7 @@ function getCachedProgram(
 		rootNames = hasEntry ? parsed.fileNames : [...parsed.fileNames, entryFileAbs];
 	}
 
-	const host = createLibAwareHost(ts, options, embeddedLibs, diskLibDir);
+	const host = createLibAwareHost(ts, options, embeddedLibs, diskLibDir, virtualFiles);
 	const program = ts.createProgram({
 		rootNames,
 		options,
@@ -232,10 +249,12 @@ function getCachedProgram(
 	}
 
 	const entry: CachedProgram = { program, files, costs: new WeakMap() };
-	programCache.set(key, entry);
-	if (programCache.size > MAX_CACHED_PROGRAMS) {
-		const oldest = programCache.keys().next().value;
-		if (oldest) programCache.delete(oldest);
+	if (!hasVirtual) {
+		programCache.set(key, entry);
+		if (programCache.size > MAX_CACHED_PROGRAMS) {
+			const oldest = programCache.keys().next().value;
+			if (oldest) programCache.delete(oldest);
+		}
 	}
 	return entry;
 }
@@ -365,13 +384,32 @@ function forceEvaluateNodeType(ts: Ts6Module, checker: CountingChecker, node: TS
 export async function measureTs6PositionCosts(
 	file: string,
 	positions: readonly CostPosition[],
-	options?: { readonly project?: string; readonly includeCombined?: boolean },
+	options?: {
+		readonly project?: string;
+		readonly includeCombined?: boolean;
+		readonly virtualFiles?: Readonly<Record<string, string>>;
+	},
 ): Promise<{ readonly costs: TypeCost[]; readonly combined?: TypeCost }> {
 	const ts = await loadTs6();
 	const embeddedLibs = await getEmbeddedLibs();
 	const diskLibDir = getDiskLibDir();
 	const entryFileAbs = path.resolve(process.cwd(), file);
-	const cached = getCachedProgram(ts, entryFileAbs, options?.project, embeddedLibs, diskLibDir);
+	const virtualMap = options?.virtualFiles
+		? new Map(
+				Object.entries(options.virtualFiles).map(([k, v]) => {
+					const abs = path.resolve(k).replace(/\\/g, "/");
+					return [process.platform === "win32" ? abs.toLowerCase() : abs, v] as const;
+				}),
+			)
+		: undefined;
+	const cached = getCachedProgram(
+		ts,
+		entryFileAbs,
+		options?.project,
+		embeddedLibs,
+		diskLibDir,
+		virtualMap,
+	);
 	const sourceFile = cached.program.getSourceFile(entryFileAbs);
 	if (!sourceFile) {
 		throw new CompilerError({

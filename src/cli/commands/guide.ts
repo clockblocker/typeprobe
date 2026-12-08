@@ -1,27 +1,83 @@
-import { Command } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import { emitStdout } from "../shared.ts";
 
 const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & Agent CLI
 
-Use \`typeprobe\` to guard exported type ergonomics & instantiation budgets, catch PR type drift, inspect inferred types, and explore installed package APIs without grepping huge \`.d.ts\` files.
+## When to Use Which Command
+1. **Audit exported types & CI budgets** (files, dirs, \`package.json\` exports, globs — defaults to \`--top 30\`, issues first):
+   \`typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantiations 10000\`
+   (also: \`--sort cost|chars|name|source\`, \`--top 0\`, \`--max-type-chars N\`, \`--allow "..."\`, \`--all\`)
+2. **Catch PR / refactor type drift** (in-memory TS7 virtual FS overlay, zero repo mutations):
+   \`typeprobe diff HEAD --fail-on-regressions\`
+3. **Inspect 1+ symbols or expressions in one call** (always reports metrics & readability issues):
+   \`typeprobe hover src/api.ts:createClient src/api.ts:42:result --cost --docs\`
+4. **Explore installed packages or local modules** (no grepping huge \`.d.ts\` files; own members by default):
+   \`typeprobe api effect/Schema Codec Decoder Struct Struct.Fields -p tsconfig.json\`
+   (also: \`--grep <re>\`, \`--inherited\`, \`Codec.pipe --full\`, \`typeprobe api ./packages/pkg\`)
+5. **Type-check & inspect a quick snippet inside the project's real \`tsconfig.json\` & \`node_modules\`**:
+   - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval -p tsconfig.json\`
+   - Bash: \`typeprobe eval -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
 
-## Commands (5)
-1. \`typeprobe audit <file|dir|package.json|glob...>\` — Audit exported types (or \`--all\`): readability (\`--readable\`), \`--no-any\`, \`--max-type-chars <N>\`, \`--max-nodes <N>\`, \`--max-depth <N>\`, deterministic TS6 \`--cost\` / \`--max-instantiations <N>\` / \`--max-total-instantiations <N>\`, \`--allow <frag>\`, \`--sort cost|name|source\`. Exits 1 on violation.
-2. \`typeprobe diff [base-ref]\` — Compare exported type surface of git-modified files vs \`base-ref\` (default \`HEAD\`) in-memory via TS7 virtual FS overlay. Flags: \`--files <f>\`, \`--fail-on-regressions\`, \`--no-any\`.
-3. \`typeprobe hover <target...>\` — Hover 1+ targets in one warm TS7 session: \`<file>:<name>\`, \`<file>:<name>:<line>\`, \`<file>:<line>:<text>\`, \`<file>:<line>:<col>\`. Flags: \`--full\`, \`--readable\`, \`--cost\`, \`--docs\`, \`--sort-unions\`, \`--max-chars <N>\`.
-4. \`typeprobe api <specifier-or-file> [symbol]\` — Inspect TS7-resolved exports of installed packages (e.g. \`effect/Schema\`, \`effect/cli\`, \`@effect/platform-bun\`) or local files. Flags: \`--grep <pattern>\`, \`--limit <N>\`, \`--full\`, \`--docs\`, \`-p <tsconfig>\`.
-5. \`typeprobe guide\` — Print this cheat sheet.
+## \`typeprobe/testing\` (run \`typeprobe guide --testing\` for copy-paste example + options)
+- \`await expectType(file, { name | line+text | line+column, printed?, readable?, noAny?, maxChars?, maxNodes?, maxDepth?, maxInstantiations?, maxTypes?, project? })\`
+- \`await expectTypes(file, { types: [...], readable?, noAny?, maxInstantiations?, maxTypes?, project? })\`
+- \`await inferredType(file, target)\` | \`await inferredTypeInfo(file, target)\` | \`await inferredTypeCost(file, target | { names } | { targets })\` | \`await inferredCompletions(file, { line, text, cursor? })\` | \`await inferredTypeIssues(file, target)\`
 
-## Testing Library (\`typeprobe/testing\`)
-Async helpers for \`bun:test\` / Effect tests: \`expectType\`, \`expectTypes\`, \`inferredType\`, \`inferredTypeInfo\`, \`inferredTypeCost\`, \`inferredCompletions\`, \`inferredTypeIssues\`, \`typeReadabilityIssues\`.
-
-## Shared Flags & Environment
-- \`-p, --project <tsconfig>\` (defaults to nearest \`tsconfig.json\`) | \`-f, --format compact|json\` (JSON is never truncated).
-- Resolves the project's own TS7 binary (\`@effect/tsgo\`-patched \`node_modules/typescript\`) first; override via \`TYPEPROBE_TS_EXE\`.
+Shared flags: \`-p, --project <tsconfig>\` | \`-f, --format compact|json\` (JSON is never truncated).
+Sub-guides: \`typeprobe guide --testing\` | \`typeprobe guide --agents-md\`.
 `;
 
-export const guideCommand = Command.make("guide", {}, () => emitStdout(AGENT_GUIDE)).pipe(
+const TESTING_GUIDE = `# typeprobe/testing — Async Type-Testing Quick Reference
+
+\`\`\`ts
+import { expect, test } from "bun:test";
+import { expectType, expectTypes, inferredCompletions, inferredTypeCost } from "typeprobe/testing";
+
+const mod = new URL("../src/api.ts", import.meta.url);
+test("public types stay readable and cheap", async () => {
+  await expectType(mod, { name: "User", readable: true, noAny: true, maxInstantiations: 500 });
+  await expectTypes(mod, { types: [{ name: "createUser" }, { name: "User" }], maxInstantiations: 2_000 });
+  expect(await inferredCompletions(mod, { line: 12, text: 'status = "' })).toContain("open");
+});
+\`\`\`
+
+## Targets & Options
+- **file**: \`string | URL\` (prefer \`import.meta.url\` or \`new URL("./file.ts", import.meta.url)\`)
+- **target**: \`{ name, line? }\` | \`{ line, text, occurrence? }\` | \`{ line, column }\` (1-based)
+- **base options**: \`project?: string\`, \`full?: boolean\` (default \`true\`), \`includeDocs?: boolean\`, \`sortUnions?: boolean\`
+- **expectType checks**: \`printed?: string\`, \`readable?: boolean | ReadabilityRules\`, \`noAny?: boolean\`, \`maxChars?: number\`, \`maxNodes?: number\`, \`maxDepth?: number\`, \`maxInstantiations?: number\`, \`maxTypes?: number\`
+- **ReadabilityRules**: \`{ utilityTypes?: string[] | false, objectIntersections?: boolean, truncation?: boolean, noAny?: boolean, maxChars?: number, allow?: string[] }\`
+- **inferredCompletions**: \`{ line, text, occurrence?, cursor?: "end" | "start", project? }\` or \`{ line, column, project? }\`
+- **inferredTypeCost**: single target -> \`{ instantiations, types }\`, \`{ names: [...] }\` -> \`Record<string, TypeCost>\`, \`{ targets: [...] }\` -> \`TypeCost[]\`
+`;
+
+const AGENTS_MD_SNIPPET = `## TypeScript Inspection (\`typeprobe\`)
+- Use \`typeprobe api <pkg> [Symbol...]\` instead of grepping \`node_modules/**/*.d.ts\`, and \`typeprobe eval\` (via stdin) to test type-level snippets inside the project's \`tsconfig.json\`.
+- Use \`typeprobe audit <dir|file> --readable --cost\` and \`typeprobe diff HEAD --fail-on-regressions\` to guard exported type ergonomics and instantiation budgets (keep \`tsc --noEmit\` for whole-repo error checking).
+- Run \`typeprobe guide\` or \`typeprobe guide --testing\` for exact flags and \`typeprobe/testing\` helper signatures.
+`;
+
+export const guideCommand = Command.make(
+	"guide",
+	{
+		testing: Flag.Boolean("testing").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription(
+				"Print a copy-paste bun:test example and exact typeprobe/testing option shapes.",
+			),
+		),
+		agentsMd: Flag.Boolean("agents-md").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription("Print a 3-line AGENTS.md drop-in snippet."),
+		),
+	},
+	(config) => {
+		if (config.testing) return emitStdout(TESTING_GUIDE);
+		if (config.agentsMd) return emitStdout(AGENTS_MD_SNIPPET);
+		return emitStdout(AGENT_GUIDE);
+	},
+).pipe(
 	Command.withDescription(
-		"Print concise agent quick-reference for typeprobe CLI and testing helpers.",
+		"Print intent-driven agent cheat sheet, typeprobe/testing reference (--testing), or 3-line AGENTS.md snippet (--agents-md).",
 	),
 );

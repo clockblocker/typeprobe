@@ -13,10 +13,11 @@ const expectTypesFile = path.join(expectTypesDir, "types.ts");
 
 function runCli(
 	args: readonly string[],
-	options?: { readonly cwd?: string },
+	options?: { readonly cwd?: string; readonly stdin?: string },
 ): { readonly exitCode: number; readonly stdout: string; readonly stderr: string } {
 	const proc = Bun.spawnSync(["bun", "run", binEntry, ...args], {
 		cwd: options?.cwd ?? repoRoot,
+		stdin: options?.stdin !== undefined ? new TextEncoder().encode(options.stdin) : undefined,
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -28,23 +29,31 @@ function runCli(
 }
 
 describe("typeprobe v5 Effect CLI", () => {
-	test("guide prints concise 5-command cheat sheet", () => {
+	test("guide prints intent-driven recipes, --testing reference, and --agents-md snippet", () => {
 		const res = runCli(["guide"]);
 		expect(res.exitCode).toBe(0);
 		expect(res.stdout).toContain("typeprobe audit");
 		expect(res.stdout).toContain("typeprobe diff");
 		expect(res.stdout).toContain("typeprobe hover");
 		expect(res.stdout).toContain("typeprobe api");
-		expect(res.stdout).toContain("typeprobe guide");
-		expect(res.stdout.trim().split("\n").length).toBeLessThanOrEqual(25);
+		expect(res.stdout).toContain("typeprobe eval");
+		expect(res.stdout).toContain("typeprobe/testing");
+
+		const testing = runCli(["guide", "--testing"]);
+		expect(testing.exitCode).toBe(0);
+		expect(testing.stdout).toContain("expectType");
+		expect(testing.stdout).toContain("ReadabilityRules");
+
+		const agentsMd = runCli(["guide", "--agents-md"]);
+		expect(agentsMd.exitCode).toBe(0);
+		expect(agentsMd.stdout).toContain("typeprobe api");
 	});
 
-	test("hover supports multiple targets, --readable, --cost, and --format json", () => {
+	test("hover supports multiple targets, always reports metrics & issues, --cost, and --format json", () => {
 		const res = runCli([
 			"hover",
 			`${sampleFile}:fetchUser`,
 			`${sampleFile}:greet`,
-			"--readable",
 			"--cost",
 			"--format",
 			"json",
@@ -64,8 +73,20 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(json.results).toHaveLength(2);
 		expect(json.results[0]!.name).toBe("fetchUser");
 		expect(json.results[0]!.cost?.types).toBeGreaterThan(0);
+		expect(json.results[0]!.metrics?.nodes).toBeGreaterThan(0);
 		expect(json.results[0]!.issues).toEqual([]);
 		expect(json.results[1]!.name).toBe("greet");
+
+		// --readable gates exit 1 on unreadable types
+		const unreadable = runCli([
+			"hover",
+			`${expectTypesFile}:withoutId`,
+			"-p",
+			path.join(expectTypesDir, "tsconfig.json"),
+			"--readable",
+		]);
+		expect(unreadable.exitCode).toBe(1);
+		expect(unreadable.stdout).toContain("utility-type");
 	});
 
 	test("hover reports SymbolNotFoundError with candidates on bad symbol", () => {
@@ -79,9 +100,9 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(err.candidates).toContain("greet");
 	});
 
-	test("audit gates readability, --no-any, --allow, --cost, and --sort cost", () => {
+	test("audit gates readability, supports --sort chars/size and --top <N> progressive disclosure", () => {
 		const proj = path.join(expectTypesDir, "tsconfig.json");
-		// Fails --readable because `omitted` prints an unresolved Omit<...>
+		// Fails --readable because `withoutId` prints an unresolved Omit<...>
 		const failRes = runCli([
 			"audit",
 			expectTypesFile,
@@ -98,34 +119,70 @@ describe("typeprobe v5 Effect CLI", () => {
 		const failJson = JSON.parse(failRes.stdout) as {
 			passed: boolean;
 			violations: Array<{ symbol?: string; gate: string }>;
-			files: Array<{ combinedCost?: { instantiations: number; types: number } }>;
+			files: Array<{
+				symbols: Array<{ name: string; issues: unknown[] }>;
+				combinedCost?: { instantiations: number; types: number };
+			}>;
 		};
 		expect(failJson.passed).toBe(false);
 		expect(failJson.violations.some((v) => v.gate === "utility-type")).toBe(true);
 		expect(failJson.files[0]!.combinedCost).toBeDefined();
+		// Symbols with readability issues float first!
+		expect(failJson.files[0]!.symbols[0]!.issues.length).toBeGreaterThan(0);
 
-		// Passes on a clean file with --readable --no-any
-		const cleanRes = runCli(["audit", sampleFile, "--readable", "--no-any"]);
-		expect(cleanRes.exitCode).toBe(0);
-		expect(cleanRes.stdout).toContain("0 issues");
-	});
+		// --sort chars + --top 2 caps compact output with trailer while reporting full totals
+		const topCompact = runCli(["audit", sampleFile, "--sort", "chars", "--top", "2"]);
+		expect(topCompact.exitCode).toBe(0);
+		expect(topCompact.stdout).toContain("more symbols (pass --top 0 for all)");
 
-	test("api explores effect/Schema, effect/cli namespaces, and local modules", () => {
-		const schemaRes = runCli([
-			"api",
-			"effect/Schema",
-			"--grep",
-			"^Struct$",
+		// JSON always emits ALL symbols even with --top 2
+		const topJson = runCli([
+			"audit",
+			sampleFile,
+			"--sort",
+			"size",
+			"--top",
+			"2",
 			"--format",
 			"json",
 		]);
-		expect(schemaRes.exitCode).toBe(0);
-		const schemaJson = JSON.parse(schemaRes.stdout) as {
-			totalExports: number;
-			exports: Array<{ name: string; signature: string }>;
+		expect(topJson.exitCode).toBe(0);
+		const parsedTop = JSON.parse(topJson.stdout) as {
+			files: Array<{ symbols: unknown[]; totals: { symbols: number } }>;
 		};
-		expect(schemaJson.totalExports).toBeGreaterThan(100);
-		expect(schemaJson.exports.some((e) => e.name === "Struct")).toBe(true);
+		expect(parsedTop.files[0]!.symbols.length).toBe(parsedTop.files[0]!.totals.symbols);
+		expect(parsedTop.files[0]!.totals.symbols).toBeGreaterThan(2);
+	});
+
+	test("api handles multi-symbol drill-down, AST headers, merged symbols, overload collapse, and package hints", () => {
+		// Multi-symbol in ONE invocation: headers + extends + merged facets + zero Pipeable.pipe vomit!
+		const multi = runCli([
+			"api",
+			"effect/Schema",
+			"Codec",
+			"Decoder",
+			"Opaque",
+			"Struct",
+			"Struct.Fields",
+		]);
+		expect(multi.exitCode).toBe(0);
+		expect(multi.stdout).toContain("interface Codec<");
+		expect(multi.stdout).toContain("extends Schema<T>");
+		expect(multi.stdout).toContain("interface Decoder<");
+		expect(multi.stdout).toContain("Opaque (function + interface");
+		expect(multi.stdout).toContain("Struct (function + interface + namespace");
+		expect(multi.stdout).toContain("namespace Struct {");
+		expect(multi.stdout).toContain("Struct.Fields (type");
+		expect(multi.stdout).not.toContain("<A, B = never, C = never, D = never>");
+
+		// Explicit member drill-down collapses >3 overloads by default, expands with --full
+		const pipeCollapsed = runCli(["api", "effect/Schema", "Codec.pipe"]);
+		expect(pipeCollapsed.exitCode).toBe(0);
+		expect(pipeCollapsed.stdout).toContain("more overloads; pass Codec.pipe --full");
+
+		const pipeFull = runCli(["api", "effect/Schema", "Codec.pipe", "--full"]);
+		expect(pipeFull.exitCode).toBe(0);
+		expect(pipeFull.stdout).not.toContain("more overloads");
 
 		// Namespace drill-down: effect/cli Command.make
 		const cliRes = runCli(["api", "effect/cli", "Command.make"]);
@@ -133,10 +190,62 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(cliRes.stdout).toContain("make");
 		expect(cliRes.stdout).toContain("Command<");
 
-		// Local .ts file
-		const localRes = runCli(["api", sampleFile]);
-		expect(localRes.exitCode).toBe(0);
-		expect(localRes.stdout).toContain("add");
+		// Package directory resolves root entrypoint + lists subpaths
+		const pkgDirRes = runCli(["api", repoRoot, "--limit", "5"]);
+		expect(pkgDirRes.exitCode).toBe(0);
+		expect(pkgDirRes.stdout).toContain("subpaths: ./testing -> ./src/testing.ts");
+
+		// Package subpath directory shortcut resolves `./testing` directly
+		const subpathRes = runCli(["api", path.join(repoRoot, "testing"), "expectType"]);
+		expect(subpathRes.exitCode).toBe(0);
+		expect(subpathRes.stdout).toContain("expectType");
+
+		// Missing subpath under package yields actionable `package.json` export candidate
+		const missRes = runCli(["api", path.join(repoRoot, "src", "testing", "index.ts")]);
+		expect(missRes.exitCode).toBe(1);
+		expect(missRes.stderr).toContain("Did you mean: ./testing -> ./src/testing.ts");
+	});
+
+	test("eval checks snippets with package & relative imports, stdin, diagnostics, --readable, and --cost", () => {
+		// Piped stdin (auto-detected) with both package (`effect/Schema`) and relative (`./src/...`) imports
+		const ok = runCli(["eval", "--cost", "--format", "json"], {
+			stdin: [
+				'import * as S from "effect/Schema";',
+				'import { DEFAULT_UTILITY_TYPES } from "./src/core/type-analysis.ts";',
+				"export const User = S.Struct({ id: S.String, count: S.Number });",
+				"export type UserType = S.Schema.Type<typeof User>;",
+				"export const utilCount = DEFAULT_UTILITY_TYPES.length;",
+			].join("\n"),
+		});
+		expect(ok.exitCode).toBe(0);
+		const okJson = JSON.parse(ok.stdout) as {
+			passed: boolean;
+			errorCount: number;
+			symbols: Array<{
+				name: string;
+				signature: string;
+				cost?: { instantiations: number; types: number };
+			}>;
+		};
+		expect(okJson.passed).toBe(true);
+		expect(okJson.errorCount).toBe(0);
+		const userType = okJson.symbols.find((s) => s.name === "UserType");
+		expect(userType?.signature).toContain("id: string");
+		expect(userType?.cost?.instantiations).toBeGreaterThan(0);
+
+		// Type error in snippet -> exits 1 with diagnostic
+		const bad = runCli(["eval", "--stdin"], {
+			stdin: "export const bad: number = 'not a number';\n",
+		});
+		expect(bad.exitCode).toBe(1);
+		expect(bad.stdout).toContain("TS2322");
+
+		// Readability gate failure -> exits 1 with --readable
+		const unreadable = runCli(["eval", "--readable", "--stdin"], {
+			stdin: "interface A { id: string; x: number } export type Bad = A & { y: string };\n",
+		});
+		expect(unreadable.exitCode).toBe(1);
+		expect(unreadable.stdout).toContain("object-intersection");
 	});
 
 	test("diff compares HEAD vs working tree without mutating repo and catches regressions", () => {

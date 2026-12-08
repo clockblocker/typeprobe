@@ -3,9 +3,11 @@ export {
 	type CostMeasureOptions,
 	type CostPosition,
 	clearTs6CostCache,
+	createTs6CostSession,
 	measureTs6PositionCosts,
+	type Ts6CostSession,
 } from "./core/cost-ts6.ts";
-export { extractPackageEntrypoints, resolveAuditInputs } from "./core/entrypoints.ts";
+export { DTS_EXT_RE, extractPackageEntrypoints, resolveAuditInputs } from "./core/entrypoints.ts";
 export { type ParsedTarget, parseTargetArg } from "./core/target.ts";
 export { resolveTextColumn, type TextTarget } from "./core/text-target.ts";
 export { resolveTs7Executable, runTs7ExtendedDiagnostics } from "./core/ts7-exe.ts";

@@ -39,8 +39,14 @@ import {
 import type { FileSystem } from "typescript/unstable/fs";
 import { formatApiExport } from "../core/api-format.ts";
 import { nearbyCandidates } from "../core/candidates.ts";
-import { clearTs6CostCache, measureTs6PositionCosts } from "../core/cost-ts6.ts";
 import {
+	clearTs6CostCache,
+	createTs6CostSession,
+	measureTs6PositionCosts,
+	type Ts6CostSession,
+} from "../core/cost-ts6.ts";
+import {
+	DTS_EXT_RE,
 	findNearestPackageJson,
 	readPackageExportMap,
 	resolveAuditInputs,
@@ -63,7 +69,6 @@ import {
 import { resolveTs7Executable, runTs7ExtendedDiagnostics } from "../core/ts7-exe.ts";
 import {
 	computeTypeMetrics,
-	hasAnyLeak,
 	type ReadabilityRules,
 	singleLine,
 	sortUnionMembers,
@@ -108,8 +113,9 @@ export interface HoverCommandOptions {
 	readonly includeDocs?: boolean;
 	readonly sortUnions?: boolean;
 	readonly readable?: boolean | ReadabilityRules;
+	readonly noAny?: boolean;
+	readonly allow?: readonly string[];
 	readonly includeCost?: boolean;
-	readonly includeMetrics?: boolean;
 	readonly timeoutMs?: number;
 }
 
@@ -131,7 +137,6 @@ export interface AuditOptions {
 	readonly includeProjectCost?: boolean;
 	readonly allow?: readonly string[];
 	readonly sort?: AuditSortMode;
-	readonly top?: number;
 	readonly sortUnions?: boolean;
 	readonly full?: boolean;
 	readonly timeoutMs?: number;
@@ -143,6 +148,7 @@ export interface EvalOptions {
 	readonly full?: boolean;
 	readonly readable?: boolean;
 	readonly noAny?: boolean;
+	readonly allow?: readonly string[];
 	readonly includeCost?: boolean;
 	readonly sortUnions?: boolean;
 	/** Fast single-file isolated mode inheriting tsconfig options without loading tsconfig.include (default: true). */
@@ -155,7 +161,6 @@ export interface DiffOptions {
 	readonly files?: readonly string[];
 	readonly project?: string;
 	readonly failOnRegressions?: boolean;
-	readonly noAny?: boolean;
 	readonly allow?: readonly string[];
 	readonly cwd?: string;
 	readonly timeoutMs?: number;
@@ -616,6 +621,7 @@ function createEvalVirtualFs(
 	evalFileName: string,
 	code: string,
 	isolated: boolean,
+	configFileName = "__typeprobe_eval_tsconfig__.json",
 ): {
 	readonly evalFile: string;
 	readonly effectiveProjectFile?: string;
@@ -631,7 +637,7 @@ function createEvalVirtualFs(
 	let virtualConfigFileName: string | undefined;
 
 	if (isolated) {
-		virtualConfigFileName = "__typeprobe_eval_tsconfig__.json";
+		virtualConfigFileName = configFileName;
 		const virtualConfigPath = path.join(ref.root, virtualConfigFileName);
 		effectiveProjectFile = virtualConfigPath;
 		overlayConfigKey = normPathKey(virtualConfigPath);
@@ -1250,12 +1256,17 @@ export function makeTypeprobeService(): {
 		}
 
 		const results = new Array<HoverResult>(parsedTargets.length);
-		const readabilityRules: ReadabilityRules | undefined =
-			options.readable === true
-				? {}
-				: typeof options.readable === "object"
-					? options.readable
-					: undefined;
+		const baseReadabilityRules: ReadabilityRules =
+			typeof options.readable === "object" ? options.readable : {};
+		const mergedAllow =
+			options.allow?.length || baseReadabilityRules.allow?.length
+				? [...(baseReadabilityRules.allow ?? []), ...(options.allow ?? [])]
+				: undefined;
+		const readabilityRules: ReadabilityRules = {
+			...baseReadabilityRules,
+			noAny: baseReadabilityRules.noAny ?? true,
+			...(mergedAllow?.length ? { allow: mergedAllow } : {}),
+		};
 
 		for (const [session, indices] of bySession) {
 			const sessionFiles = [...new Set(indices.map((i) => absFiles[i]!))];
@@ -1320,14 +1331,14 @@ export function makeTypeprobeService(): {
 							line,
 							column,
 							{
-								full: options.full ?? false,
+								full: options.full ?? true,
 								includeDocs: options.includeDocs ?? false,
 								sortUnions: options.sortUnions ?? false,
 								expandInterfaces: true,
 							},
 						);
 
-						const issues = typeReadabilityIssues(res.signature, readabilityRules ?? {});
+						const issues = typeReadabilityIssues(res.signature, readabilityRules);
 						const metrics = computeTypeMetrics(res.signature, res.unionMembers);
 
 						results[idx] = {
@@ -1344,7 +1355,7 @@ export function makeTypeprobeService(): {
 			);
 		}
 
-		// Optional lazy TS6 deterministic instantiation cost (grouped by file)
+		// Optional lazy TS6 deterministic instantiation cost (grouped by file, sharing one Worker)
 		if (options.includeCost) {
 			const byFile = new Map<string, number[]>();
 			for (let i = 0; i < results.length; i++) {
@@ -1353,21 +1364,30 @@ export function makeTypeprobeService(): {
 				list.push(i);
 				byFile.set(f, list);
 			}
-			for (const [file, idxs] of byFile) {
-				deadline?.throwIfExpired();
-				const { costs } = await measureTs6PositionCosts(
-					file,
-					idxs.map((i) => ({ line: results[i]!.line, column: results[i]!.column })),
-					{
-						project: options.project,
-						timeoutMs: deadline?.remainingMs(),
-						timeoutLabel: "hover --cost",
-					},
-				);
-				for (let k = 0; k < idxs.length; k++) {
-					const idx = idxs[k]!;
-					results[idx] = { ...results[idx]!, cost: costs[k] };
+			const costSession = createTs6CostSession();
+			const removeHoverCostCleanup = deadline?.onTimeout(() => {
+				costSession.close();
+			});
+			try {
+				for (const [file, idxs] of byFile) {
+					deadline?.throwIfExpired();
+					const { costs } = await costSession.measure(
+						file,
+						idxs.map((i) => ({ line: results[i]!.line, column: results[i]!.column })),
+						{
+							project: options.project,
+							timeoutMs: deadline?.remainingMs(),
+							timeoutLabel: "hover --cost",
+						},
+					);
+					for (let k = 0; k < idxs.length; k++) {
+						const idx = idxs[k]!;
+						results[idx] = { ...results[idx]!, cost: costs[k] };
+					}
 				}
+			} finally {
+				removeHoverCostCleanup?.();
+				costSession.close();
 			}
 		}
 
@@ -1383,8 +1403,8 @@ export function makeTypeprobeService(): {
 			readonly sortUnions: boolean;
 			readonly rules: ReadabilityRules;
 			readonly sort?: AuditSortMode;
-			readonly top?: number;
 			readonly needTs6Cost: boolean;
+			readonly costSession?: Ts6CostSession;
 			readonly project?: string;
 			readonly followReExports?: boolean;
 			readonly auditedFileSet?: ReadonlySet<string>;
@@ -1410,7 +1430,13 @@ export function makeTypeprobeService(): {
 		};
 
 		const removeTs6Cleanup = deadline?.onTimeout(() => {
-			if (options.needTs6Cost) clearTs6CostCache();
+			if (options.needTs6Cost) {
+				if (options.costSession) {
+					options.costSession.close();
+				} else {
+					clearTs6CostCache();
+				}
+			}
 		});
 		try {
 			await runWithSessionDeadline(
@@ -1666,7 +1692,10 @@ export function makeTypeprobeService(): {
 						let checkCost: TypeCost | undefined;
 						if (options.needTs6Cost) {
 							deadline?.throwIfExpired();
-							const measured = await measureTs6PositionCosts(
+							const measureCost = options.costSession
+								? options.costSession.measure
+								: measureTs6PositionCosts;
+							const measured = await measureCost(
 								absFile,
 								symbols.map((s) => ({
 									line: s.line,
@@ -1688,14 +1717,8 @@ export function makeTypeprobeService(): {
 							}
 						}
 
-						const effectiveTop = options.top ?? 30;
 						const effectiveSort: AuditSortMode =
-							options.sort ??
-							(options.needTs6Cost
-								? "cost"
-								: effectiveTop > 0 && symbols.length > effectiveTop
-									? "chars"
-									: "source");
+							options.sort ?? (options.needTs6Cost ? "cost" : "source");
 
 						const compareByMode = (a: AuditSymbol, b: AuditSymbol): number => {
 							if (effectiveSort === "name") {
@@ -1769,7 +1792,7 @@ export function makeTypeprobeService(): {
 		const firstSession = getSession(absFiles[0]!, options.project);
 
 		const rules: ReadabilityRules = {
-			noAny: options.noAny ?? false,
+			noAny: true,
 			...(options.maxTypeChars !== undefined && options.maxTypeChars > 0
 				? { maxChars: options.maxTypeChars }
 				: {}),
@@ -1795,24 +1818,29 @@ export function makeTypeprobeService(): {
 		const auditedFileSet = new Set(absFiles.map(normPathKey));
 		const seenTargetKeys = new Set<string>();
 		const auditedFiles: AuditFile[] = [];
-		for (const [session, groupFiles] of bySession) {
-			deadline?.throwIfExpired();
-			const batch = await auditFilesInSession(session, groupFiles, {
-				includeAll: options.includeAll ?? false,
-				full: options.full ?? true,
-				sortUnions: options.sortUnions ?? false,
-				rules,
-				sort: options.sort,
-				top: options.top,
-				needTs6Cost,
-				project: options.project,
-				followReExports: true,
-				auditedFileSet,
-				seenTargetKeys,
-				deadline,
-				pooledSession: true,
-			});
-			auditedFiles.push(...batch);
+		const costSession = needTs6Cost ? createTs6CostSession() : undefined;
+		try {
+			for (const [session, groupFiles] of bySession) {
+				deadline?.throwIfExpired();
+				const batch = await auditFilesInSession(session, groupFiles, {
+					includeAll: options.includeAll ?? false,
+					full: options.full ?? true,
+					sortUnions: options.sortUnions ?? false,
+					rules,
+					sort: options.sort,
+					needTs6Cost,
+					costSession,
+					project: options.project,
+					followReExports: true,
+					auditedFileSet,
+					seenTargetKeys,
+					deadline,
+					pooledSession: true,
+				});
+				auditedFiles.push(...batch);
+			}
+		} finally {
+			costSession?.close();
 		}
 
 		let projectCost: ProjectCost | undefined;
@@ -1938,7 +1966,7 @@ export function makeTypeprobeService(): {
 		const repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
 
 		// Discover changed TypeScript files between baseRef and working tree
-		const isTsSource = (rel: string) => /\.[cm]?tsx?$/i.test(rel) && !rel.endsWith(".d.ts");
+		const isTsSource = (rel: string) => /\.[cm]?tsx?$/i.test(rel) && !DTS_EXT_RE.test(rel);
 
 		let relFiles: string[];
 		if (options.files?.length) {
@@ -1979,7 +2007,7 @@ export function makeTypeprobeService(): {
 		}
 
 		const rules: ReadabilityRules = {
-			noAny: options.noAny ?? false,
+			noAny: true,
 			...(options.allow?.length ? { allow: options.allow } : {}),
 		};
 
@@ -2004,9 +2032,11 @@ export function makeTypeprobeService(): {
 			}
 		}
 
-		// Audit working tree files
+		// Audit working tree files (following barrel re-exports with dedup across changed files)
 		const afterByFile = new Map<string, AuditFile>();
 		if (workExistingAbs.length > 0) {
+			const workAuditedFileSet = new Set(workExistingAbs.map(normPathKey));
+			const workSeenTargetKeys = new Set<string>();
 			const bySession = new Map<Ts7Session, string[]>();
 			for (const f of workExistingAbs) {
 				const s = getSession(f, options.project);
@@ -2024,6 +2054,9 @@ export function makeTypeprobeService(): {
 					sort: "source",
 					needTs6Cost: false,
 					project: options.project,
+					followReExports: true,
+					auditedFileSet: workAuditedFileSet,
+					seenTargetKeys: workSeenTargetKeys,
 					deadline,
 					pooledSession: true,
 				});
@@ -2035,6 +2068,8 @@ export function makeTypeprobeService(): {
 		const beforeByFile = new Map<string, AuditFile>();
 		if (baseExistingAbs.length > 0) {
 			deadline?.throwIfExpired();
+			const baseAuditedFileSet = new Set(baseExistingAbs.map(normPathKey));
+			const baseSeenTargetKeys = new Set<string>();
 			const ref = resolveProjectRef(baseExistingAbs[0]!, options.project);
 			const virtualFs: FileSystem = {
 				fileExists: (fileName) => {
@@ -2062,6 +2097,9 @@ export function makeTypeprobeService(): {
 					sort: "source",
 					needTs6Cost: false,
 					project: options.project,
+					followReExports: true,
+					auditedFileSet: baseAuditedFileSet,
+					seenTargetKeys: baseSeenTargetKeys,
 					deadline,
 					pooledSession: false,
 				});
@@ -2089,7 +2127,7 @@ export function makeTypeprobeService(): {
 				const after = afterMap.get(name);
 
 				if (!before && after) {
-					const introducedAny = hasAnyLeak(after.signature);
+					const introducedAny = after.issues.some((i) => i.rule === "any-leak");
 					const regressed = after.issues.length > 0 || introducedAny;
 					changes.push({
 						file: rel,
@@ -2130,7 +2168,8 @@ export function makeTypeprobeService(): {
 						(i) => !afterIssueKeys.has(`${i.rule}:${i.text}`),
 					);
 					const introducedAny =
-						!hasAnyLeak(before.signature) && hasAnyLeak(after.signature);
+						!before.issues.some((i) => i.rule === "any-leak") &&
+						after.issues.some((i) => i.rule === "any-leak");
 					const regressed = newIssues.length > 0 || introducedAny;
 					changes.push({
 						file: rel,
@@ -2476,11 +2515,14 @@ export function makeTypeprobeService(): {
 				formatted.push(
 					await formatApiExport(project, item.sym, {
 						displayName: item.displayName,
-						full: options.full ?? (isTargeted && !options.grep && sliced.length <= 10),
+						full: Boolean(options.full),
+						targeted: isTargeted && !expandedPureNamespace,
 						includeDocs: options.includeDocs ?? false,
 						inherited: options.inherited ?? false,
-						// Only expand >3 overloads when explicitly drilled (e.g. `Codec.pipe --full`)
-						expandAllOverloads: Boolean(options.full && item.drilled),
+						expandAllOverloads: Boolean(
+							options.full &&
+								(item.drilled || (isTargeted && !expandedPureNamespace)),
+						),
 						...(filterMembers ? { memberGrep: options.grep } : {}),
 						sourceFileCache,
 						baseDir,
@@ -2528,38 +2570,25 @@ export function makeTypeprobeService(): {
 			);
 		}
 
-		// Package / subpath specifier: resolve via virtual probe file in TS7 overlay!
+		// Package / subpath specifier: resolve via isolated single-file virtual tsconfig in TS7 overlay!
 		const ref = resolveProjectRef(cwd, options.project);
 		const compiler = resolveTs7Executable(ref.root);
 
-		const probeDir = fs.existsSync(path.join(ref.root, "src"))
-			? path.join(ref.root, "src")
-			: ref.root;
-		const probeFile = path.join(probeDir, "__typeprobe_api_probe__.ts");
+		const probeFileName = "__typeprobe_api_probe__.ts";
 		const probeCode = `import type * as __typeprobe_mod from ${JSON.stringify(specifierOrFile)};\nexport type __Probe = typeof __typeprobe_mod;\n`;
-		const probeKey = normPathKey(probeFile);
-		const probeDirKey = normPathKey(probeDir);
+		const {
+			evalFile: probeFile,
+			effectiveProjectFile,
+			virtualFs,
+		} = createEvalVirtualFs(
+			ref,
+			probeFileName,
+			probeCode,
+			true,
+			"__typeprobe_api_tsconfig__.json",
+		);
 
-		const virtualFs: FileSystem = {
-			fileExists: (fileName) => (normPathKey(fileName) === probeKey ? true : undefined),
-			readFile: (fileName) => (normPathKey(fileName) === probeKey ? probeCode : undefined),
-			getAccessibleEntries: (dirName) => {
-				if (normPathKey(dirName) !== probeDirKey) return undefined;
-				try {
-					const entries = fs.readdirSync(probeDir, { withFileTypes: true });
-					const files = entries.filter((e) => e.isFile()).map((e) => e.name);
-					const directories = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-					if (!files.includes("__typeprobe_api_probe__.ts")) {
-						files.push("__typeprobe_api_probe__.ts");
-					}
-					return { files, directories };
-				} catch {
-					return undefined;
-				}
-			},
-		};
-
-		const session = new Ts7Session(compiler, ref.root, ref.projectFile, virtualFs);
+		const session = new Ts7Session(compiler, ref.root, effectiveProjectFile, virtualFs);
 		let apiTimedOut = false;
 		const removeApiCleanup = deadline?.onTimeout(() => {
 			apiTimedOut = true;
@@ -2682,7 +2711,8 @@ export function makeTypeprobeService(): {
 							},
 						);
 						const issues = typeReadabilityIssues(hover.signature, {
-							noAny: options.noAny,
+							noAny: true,
+							...(options.allow?.length ? { allow: options.allow } : {}),
 						});
 						const metrics = computeTypeMetrics(hover.signature, hover.unionMembers);
 						symbols.push({
@@ -2723,9 +2753,18 @@ export function makeTypeprobeService(): {
 					}
 
 					const readabilityFailed =
-						Boolean(options.readable) && symbols.some((s) => s.issues.length > 0);
+						Boolean(options.readable) &&
+						symbols.some((s) =>
+							s.issues.some(
+								(i) =>
+									i.rule === "utility-type" ||
+									i.rule === "object-intersection" ||
+									i.rule === "truncation",
+							),
+						);
 					const anyFailed =
-						Boolean(options.noAny) && symbols.some((s) => hasAnyLeak(s.signature));
+						Boolean(options.noAny) &&
+						symbols.some((s) => s.issues.some((i) => i.rule === "any-leak"));
 
 					return {
 						compiler,

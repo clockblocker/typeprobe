@@ -14,8 +14,8 @@ import {
 	sortUnionMembers,
 	typeReadabilityIssues,
 } from "../core/type-analysis.ts";
-import { renderAuditCompact } from "../format/render.ts";
-import type { AuditOutput, ReadabilityIssue } from "../schema.ts";
+import { renderAuditCompact, renderDiffCompact } from "../format/render.ts";
+import type { AuditOutput, DiffOutput, ReadabilityIssue } from "../schema.ts";
 
 describe("typeReadabilityIssues", () => {
 	test("flags unresolved utility types but ignores type parameters and string literals", () => {
@@ -162,6 +162,9 @@ describe("typeReadabilityIssues", () => {
 			maxChars: 10,
 		});
 		expect(bigIssues.some((i) => i.rule === "oversized")).toBe(true);
+		expect(bigIssues.find((i) => i.rule === "oversized")?.message).toContain(
+			"exceeding maxChars limit 10",
+		);
 		expect(DEFAULT_UTILITY_TYPES).toContain("Omit");
 	});
 
@@ -249,6 +252,123 @@ describe("typeReadabilityIssues", () => {
 		expect(rendered).toContain("Gate Violations (70: 50 utility-type, 20 object-intersection)");
 		expect(rendered).toContain("(×20)");
 		expect(rendered.split("\n").length).toBeLessThan(20);
+	});
+
+	test("renderAuditCompact collapses >5-file clean files worst-first and expands under --full or --top 0", () => {
+		const makeFile = (name: string, issues: number, chars: number) => ({
+			file: `src/${name}.ts`,
+			symbols: [
+				{
+					name: `${name}Sym`,
+					kind: "type",
+					exported: true,
+					line: 1,
+					column: 13,
+					signature: `type ${name}Sym = string`,
+					issues: Array.from({ length: issues }, (_, i) => ({
+						rule: "any-leak" as const,
+						text: "any",
+						offset: i,
+						message: "Printed type leaks `any`, weakening type safety.",
+					})),
+					metrics: { chars, nodes: 4, depth: 1, unionMembers: 0, intersections: 0 },
+				},
+			],
+			totals: { symbols: 1, issues, chars, nodes: 4, maxDepth: 1, maxUnion: 0 },
+		});
+
+		const auditOut: AuditOutput = {
+			compiler: { name: "typescript", version: "7.0.2", exePath: "tsc", source: "project" },
+			files: [
+				makeFile("cleanA", 0, 20),
+				makeFile("cleanB", 0, 40),
+				makeFile("dirty", 2, 15),
+				makeFile("cleanC", 0, 100),
+				makeFile("cleanD", 0, 10),
+				makeFile("cleanE", 0, 30),
+				makeFile("cleanF", 0, 50),
+			],
+			passed: true,
+			violations: [],
+		};
+
+		const collapsed = renderAuditCompact(auditOut);
+		// Worst file (`dirty`) floats first with full symbol line; 6 clean files collapse to 1-line headers
+		expect(collapsed.indexOf("src/dirty.ts")).toBeLessThan(collapsed.indexOf("src/cleanC.ts"));
+		expect(collapsed).toContain("- dirtySym (type, L1)");
+		expect(collapsed).not.toContain("- cleanASym");
+		expect(collapsed).toContain(
+			"6 clean files collapsed to 1-line summaries (pass --full or --top 0 to expand all files)",
+		);
+
+		const expandedFull = renderAuditCompact(auditOut, { full: true });
+		expect(expandedFull).toContain("- cleanASym");
+		expect(expandedFull).not.toContain("clean files collapsed");
+
+		const expandedTop0 = renderAuditCompact(auditOut, { top: 0 });
+		expect(expandedTop0).toContain("- cleanASym");
+		expect(expandedTop0).not.toContain("clean files collapsed");
+	});
+
+	test("renderDiffCompact marks truncated diffs, caps issues, and prints HEAD empty-diff tip", () => {
+		const compiler = {
+			name: "typescript",
+			version: "7.0.2",
+			exePath: "tsc",
+			source: "project" as const,
+		};
+		const emptyHead: DiffOutput = {
+			compiler,
+			baseRef: "HEAD",
+			filesChecked: [],
+			changes: [],
+			summary: { added: 0, removed: 0, changed: 0, regressions: 0 },
+			passed: true,
+		};
+		expect(renderDiffCompact(emptyHead)).toContain("typeprobe diff main");
+
+		const sharedPrefix = `{ ${Array.from({ length: 40 }, (_, i) => `field${i}: string`).join("; ")}`;
+		const before = `${sharedPrefix}; tail: string }`;
+		const after = `${sharedPrefix}; tail: number }`;
+		const manyIssues: ReadabilityIssue[] = Array.from({ length: 8 }, (_, i) => ({
+			rule: "object-intersection",
+			text: `Foo${i} & { x: number }`,
+			offset: i,
+			message: `Foo${i} & { x: number } intersects an object type.`,
+		}));
+		const diffOut: DiffOutput = {
+			compiler,
+			baseRef: "HEAD",
+			filesChecked: ["src/a.ts"],
+			changes: [
+				{
+					file: "src/a.ts",
+					name: "Wide",
+					kind: "changed",
+					symbolKind: "type",
+					before,
+					after,
+					beforeLine: 1,
+					afterLine: 1,
+					newIssues: manyIssues,
+					resolvedIssues: manyIssues,
+					introducedAny: false,
+					regressed: true,
+				},
+			],
+			summary: { added: 0, removed: 0, changed: 1, regressions: 1 },
+			passed: false,
+		};
+
+		const compact = renderDiffCompact(diffOut);
+		expect(compact).toContain("chars; pass --full)");
+		expect(compact).toContain("more issues on Wide (pass --format json for all)");
+		expect(compact).toContain("✓ resolved [object-intersection]");
+
+		const fullDiff = renderDiffCompact(diffOut, { maxChars: 0 });
+		expect(fullDiff).not.toContain("pass --full)");
+		expect(fullDiff).toContain("tail: string");
+		expect(fullDiff).toContain("tail: number");
 	});
 });
 
@@ -400,6 +520,25 @@ describe("target parsing, text targets, candidates, and package entrypoints", ()
 				"src/index.ts",
 				"src/types.ts",
 			]);
+
+			// Directory & glob scans ignore .d.ts, .d.mts, and .d.cts declaration files
+			fs.writeFileSync(
+				path.join(dir, "src", "ambient.d.mts"),
+				"export declare const m: number;\n",
+			);
+			fs.writeFileSync(
+				path.join(dir, "src", "ambient.d.cts"),
+				"export declare const c: number;\n",
+			);
+			const fromGlob = resolveAuditInputs(["src/**/*"], dir);
+			expect(fromGlob.map((f) => path.relative(dir, f).replace(/\\/g, "/")).sort()).toEqual([
+				"src/index.ts",
+				"src/types.ts",
+			]);
+			const fromSrcDir = resolveAuditInputs([path.join(dir, "src")]);
+			expect(fromSrcDir.map((f) => path.relative(dir, f).replace(/\\/g, "/")).sort()).toEqual(
+				["src/index.ts", "src/types.ts"],
+			);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

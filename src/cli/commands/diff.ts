@@ -1,6 +1,6 @@
 import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { renderDiffCompact } from "../../format/render.ts";
+import { DEFAULT_DIFF_MAX_CHARS, renderDiffCompact } from "../../format/render.ts";
 import { DiffOutputSchema, encodeJson } from "../../schema.ts";
 import { Typeprobe } from "../../services/Typeprobe.ts";
 import {
@@ -27,14 +27,22 @@ export const diffCommand = Command.make(
 				"Exit 1 if any changed/added export introduces new readability issues or `any` leaks.",
 			),
 		),
-		noAny: Flag.Boolean("no-any").pipe(
-			Flag.withDefault(false),
-			Flag.withDescription("Flag `any` leaks in readability issue lists as well."),
-		),
 		allow: Flag.String("allow").pipe(
 			Flag.atLeast(0),
 			Flag.withDescription(
 				"Repeatable exact printed fragment to ignore in readability checks.",
+			),
+		),
+		full: Flag.Boolean("full").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription(
+				"Print full untruncated before/after signatures in compact output (sets --max-chars 0 unless --max-chars is specified).",
+			),
+		),
+		maxChars: Flag.Int("max-chars").pipe(
+			Flag.optional,
+			Flag.withDescription(
+				"Cap printed before/after signatures in compact output (default 600; 0 = unlimited; JSON is never truncated).",
 			),
 		),
 	},
@@ -47,15 +55,22 @@ export const diffCommand = Command.make(
 				files: config.files.length > 0 ? config.files : undefined,
 				project: shared.project,
 				failOnRegressions: config.failOnRegressions,
-				noAny: config.noAny,
 				allow: config.allow,
 				timeoutMs: resolveTimeoutMs(shared.timeout, DEFAULT_BATCH_TIMEOUT_SECONDS),
 			});
 
+			const explicitMaxChars = Option.getOrUndefined(config.maxChars);
+			const maxChars =
+				explicitMaxChars !== undefined
+					? Math.max(0, explicitMaxChars)
+					: config.full
+						? 0
+						: DEFAULT_DIFF_MAX_CHARS;
+
 			if (shared.format === "json") {
 				yield* emitStdout(encodeJson(DiffOutputSchema, output));
 			} else {
-				yield* emitStdout(renderDiffCompact(output));
+				yield* emitStdout(renderDiffCompact(output, { maxChars }));
 			}
 
 			if (!output.passed) {

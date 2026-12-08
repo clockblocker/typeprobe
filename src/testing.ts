@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
-import { measureTs6PositionCosts } from "./core/cost-ts6.ts";
+import { clearTs6CostCache, measureTs6PositionCosts } from "./core/cost-ts6.ts";
 import type { ParsedTarget } from "./core/target.ts";
 import { resolveTextColumn } from "./core/text-target.ts";
 import {
@@ -41,6 +41,8 @@ export type TestingFile = string | URL;
 export interface ProjectSelectorOption {
 	/** Optional tsconfig.json path (defaults to nearest tsconfig.json). */
 	readonly project?: string;
+	/** Optional per-call timeout in milliseconds (default: undefined — keeps in-process TS6 cache warm). */
+	readonly timeoutMs?: number;
 }
 
 export interface BaseSelectorOptions extends ProjectSelectorOption {
@@ -64,6 +66,7 @@ export type InferredCompletionsSelector =
 			readonly line: number;
 			readonly column: number;
 			readonly project?: string;
+			readonly timeoutMs?: number;
 	  }
 	| {
 			readonly line: number;
@@ -71,6 +74,7 @@ export type InferredCompletionsSelector =
 			readonly occurrence?: number;
 			readonly cursor?: "start" | "end";
 			readonly project?: string;
+			readonly timeoutMs?: number;
 	  };
 
 export interface IssuesSelectorOptions extends BaseSelectorOptions {
@@ -108,7 +112,9 @@ export type ExpectTypeSelector = InferredTypeSelector & TypeExpectations;
 export interface ExpectTypesSelector {
 	readonly types: readonly ExpectTypeSelector[];
 	readonly project?: string;
+	readonly timeoutMs?: number;
 	readonly full?: boolean;
+	readonly includeDocs?: boolean;
 	readonly sortUnions?: boolean;
 	readonly readable?: boolean | ReadabilityRules;
 	readonly noAny?: boolean;
@@ -162,12 +168,26 @@ export class TypeExpectationError extends Error {
 
 // Lazy shared TS7 service whose idle processes are unref'd automatically
 let sharedService: TypeprobeShape | undefined;
+let sharedClose: (() => Promise<void>) | undefined;
 
 function getSharedService(): TypeprobeShape {
 	if (!sharedService) {
-		sharedService = makeTypeprobeService().service;
+		const created = makeTypeprobeService();
+		sharedService = created.service;
+		sharedClose = created.close;
 	}
 	return sharedService;
+}
+
+/** Close the shared TS7 session and clear any cached TS6 cost programs/workers. */
+export async function close(): Promise<void> {
+	clearTs6CostCache();
+	const closer = sharedClose;
+	sharedService = undefined;
+	sharedClose = undefined;
+	if (closer) {
+		await closer();
+	}
 }
 
 function resolveFile(file: TestingFile): string {
@@ -258,6 +278,7 @@ export async function inferredTypeInfo(
 			full: selector.full ?? true,
 			includeDocs: selector.includeDocs ?? false,
 			sortUnions: selector.sortUnions ?? false,
+			timeoutMs: selector.timeoutMs,
 		}),
 	);
 	return out.results[0]!;
@@ -287,6 +308,7 @@ export async function inferredCompletions(
 			line: selector.line,
 			column,
 			project: selector.project,
+			timeoutMs: selector.timeoutMs,
 		}),
 	);
 	return entries.map((e) => e.name);
@@ -304,15 +326,23 @@ export async function inferredTypeIssues(
 /** Measure deterministic TS6 `{ instantiations, types }` cost for 1 or many targets. */
 export async function inferredTypeCost(
 	file: TestingFile,
-	selector: { readonly names: readonly string[]; readonly project?: string },
+	selector: {
+		readonly names: readonly string[];
+		readonly project?: string;
+		readonly timeoutMs?: number;
+	},
 ): Promise<Record<string, TypeCost>>;
 export async function inferredTypeCost(
 	file: TestingFile,
-	selector: { readonly targets: readonly TypeTarget[]; readonly project?: string },
+	selector: {
+		readonly targets: readonly TypeTarget[];
+		readonly project?: string;
+		readonly timeoutMs?: number;
+	},
 ): Promise<TypeCost[]>;
 export async function inferredTypeCost(
 	file: TestingFile,
-	selector: TypeTarget & { readonly project?: string },
+	selector: TypeTarget & { readonly project?: string; readonly timeoutMs?: number },
 ): Promise<TypeCost>;
 export async function inferredTypeCost(
 	file: TestingFile,
@@ -324,12 +354,16 @@ export async function inferredTypeCost(
 	if ("names" in selector) {
 		const parsed = selector.names.map((name) => toParsedTarget(absFile, { name }));
 		const hovered = await Effect.runPromise(
-			svc.hover(parsed, { project: selector.project, full: true }),
+			svc.hover(parsed, {
+				project: selector.project,
+				full: true,
+				timeoutMs: selector.timeoutMs,
+			}),
 		);
 		const { costs } = await measureTs6PositionCosts(
 			absFile,
 			hovered.results.map((r) => ({ line: r.line, column: r.column })),
-			{ project: selector.project },
+			{ project: selector.project, timeoutMs: selector.timeoutMs },
 		);
 		return Object.fromEntries(selector.names.map((name, i) => [name, costs[i]!]));
 	}
@@ -337,12 +371,16 @@ export async function inferredTypeCost(
 	if ("targets" in selector) {
 		const parsed = selector.targets.map((t) => toParsedTarget(absFile, t));
 		const hovered = await Effect.runPromise(
-			svc.hover(parsed, { project: selector.project, full: true }),
+			svc.hover(parsed, {
+				project: selector.project,
+				full: true,
+				timeoutMs: selector.timeoutMs,
+			}),
 		);
 		const { costs } = await measureTs6PositionCosts(
 			absFile,
 			hovered.results.map((r) => ({ line: r.line, column: r.column })),
-			{ project: selector.project },
+			{ project: selector.project, timeoutMs: selector.timeoutMs },
 		);
 		return costs;
 	}
@@ -351,7 +389,7 @@ export async function inferredTypeCost(
 	const { costs } = await measureTs6PositionCosts(
 		absFile,
 		[{ line: hovered.line, column: hovered.column }],
-		{ project: selector.project },
+		{ project: selector.project, timeoutMs: selector.timeoutMs },
 	);
 	return costs[0]!;
 }
@@ -392,7 +430,7 @@ export async function expectType(
 		const measured = await measureTs6PositionCosts(
 			absFile,
 			[{ line: info.line, column: info.column }],
-			{ project: selector.project },
+			{ project: selector.project, timeoutMs: selector.timeoutMs },
 		);
 		cost = measured.costs[0];
 	}
@@ -429,10 +467,36 @@ export async function expectTypes(
 		});
 	}
 
+	const hasGroupCheck =
+		(selector.readable !== undefined && selector.readable !== false) ||
+		selector.noAny === true ||
+		selector.maxInstantiations !== undefined ||
+		selector.maxTypes !== undefined;
+	const hasRowCheck = selector.types.some(
+		(row) =>
+			row.printed !== undefined ||
+			(row.readable !== undefined && row.readable !== false) ||
+			row.noAny === true ||
+			row.maxChars !== undefined ||
+			row.maxNodes !== undefined ||
+			row.maxDepth !== undefined ||
+			row.maxInstantiations !== undefined ||
+			row.maxTypes !== undefined,
+	);
+	if (!hasGroupCheck && !hasRowCheck) {
+		throw new TargetParseError({
+			input: "types",
+			message: "expectTypes got nothing to check.",
+			hint: "Pass at least one group or per-type check (printed, readable, noAny, maxChars, maxNodes, maxDepth, maxInstantiations, or maxTypes).",
+		});
+	}
+
 	const rows = selector.types.map((row) => ({
 		...row,
 		project: selector.project,
+		timeoutMs: row.timeoutMs ?? selector.timeoutMs,
 		full: row.full ?? selector.full ?? true,
+		includeDocs: row.includeDocs ?? selector.includeDocs ?? false,
 		sortUnions: row.sortUnions ?? selector.sortUnions ?? false,
 		readable: row.readable ?? selector.readable,
 		noAny: row.noAny ?? selector.noAny,
@@ -445,16 +509,19 @@ export async function expectTypes(
 			{
 				project: selector.project,
 				full: selector.full ?? true,
+				includeDocs: selector.includeDocs ?? false,
 				sortUnions: selector.sortUnions ?? false,
+				timeoutMs: selector.timeoutMs,
 			},
 		),
 	);
 
-	// Re-apply per-row overrides if any row overrode full/sortUnions differently from group
+	// Re-apply per-row overrides if any row overrode full/includeDocs/sortUnions differently from group
 	const infos: HoverResult[] = await Promise.all(
 		rows.map(async (row, idx) => {
 			if (
 				row.full !== (selector.full ?? true) ||
+				row.includeDocs !== (selector.includeDocs ?? false) ||
 				row.sortUnions !== (selector.sortUnions ?? false)
 			) {
 				return inferredTypeInfo(absFile, row);
@@ -475,7 +542,11 @@ export async function expectTypes(
 		const measured = await measureTs6PositionCosts(
 			absFile,
 			infos.map((info) => ({ line: info.line, column: info.column })),
-			{ project: selector.project, includeCombined: hasGroupBudget },
+			{
+				project: selector.project,
+				includeCombined: hasGroupBudget,
+				timeoutMs: selector.timeoutMs,
+			},
 		);
 		rowCosts = measured.costs;
 		combinedCost = measured.combined;

@@ -635,7 +635,7 @@ export function typeReadabilityIssues(
 			rule: "oversized",
 			text: `${printed.slice(0, 48)}...`,
 			offset: 0,
-			message: `Printed type is ${printed.length} chars, exceeding --max-type-chars ${maxChars}.`,
+			message: `Printed type is ${printed.length} chars, exceeding maxChars limit ${maxChars}.`,
 		});
 	}
 

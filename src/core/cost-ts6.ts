@@ -10,9 +10,25 @@ export interface CostMeasureOptions extends CostMeasureCoreOptions {
 	readonly timeoutLabel?: string;
 }
 
+export interface Ts6CostSession {
+	readonly measure: (
+		file: string,
+		positions: readonly CostPosition[],
+		options?: CostMeasureOptions,
+	) => Promise<CostMeasureResult>;
+	readonly close: () => void;
+	readonly workerSpawns: () => number;
+}
+
 type WorkerResponse =
 	| { readonly id: number; readonly ok: true; readonly result: CostMeasureResult }
 	| { readonly id: number; readonly ok: false; readonly message: string; readonly hint: string };
+
+interface PendingRequest {
+	readonly resolve: (result: CostMeasureResult) => void;
+	readonly reject: (err: unknown) => void;
+	readonly timer: ReturnType<typeof setTimeout>;
+}
 
 let nextRequestId = 1;
 const activeWorkers = new Set<Worker>();
@@ -36,90 +52,134 @@ function terminateWorker(worker: Worker): void {
 	}
 }
 
-function runWithWorkerTimeout(
-	file: string,
-	positions: readonly CostPosition[],
-	options: CostMeasureOptions,
-	timeoutMs: number,
-): Promise<CostMeasureResult> {
-	const id = nextRequestId++;
-	const worker = new Worker(resolveWorkerUrl());
-	activeWorkers.add(worker);
-	const opLabel = options.timeoutLabel ?? "TS6 cost analysis";
+/**
+ * Create a scoped TS6 cost measurement session that reuses a single Bun `Worker`
+ * (and its warm TS6 `Program` + decompressed embedded libs) across multiple files
+ * within an operation (such as `audit --cost` or multi-file `hover --cost`).
+ *
+ * Callers MUST call `close()` in a `finally` block so the Worker is terminated
+ * promptly when the operation ends.
+ */
+export function createTs6CostSession(): Ts6CostSession {
+	let worker: Worker | undefined;
+	let spawns = 0;
+	const pending = new Map<number, PendingRequest>();
 
-	return new Promise<CostMeasureResult>((resolve, reject) => {
-		let settled = false;
-		const timer = setTimeout(() => {
-			if (settled) return;
-			settled = true;
-			terminateWorker(worker);
-			const sec = Math.max(0.1, Math.round((timeoutMs / 1000) * 10) / 10);
-			reject(
-				new TimeoutError({
+	const teardownWorker = (err?: unknown): void => {
+		const w = worker;
+		worker = undefined;
+		if (w) terminateWorker(w);
+		const fallbackErr =
+			err ??
+			new CompilerError({
+				message: "TS6 cost session closed before measurement finished.",
+				hint: "Re-run the command or increase --timeout.",
+			});
+		for (const [id, req] of pending) {
+			pending.delete(id);
+			clearTimeout(req.timer);
+			req.reject(fallbackErr);
+		}
+	};
+
+	const ensureWorker = (): Worker => {
+		if (worker) return worker;
+		const w = new Worker(resolveWorkerUrl());
+		spawns++;
+		worker = w;
+		activeWorkers.add(w);
+
+		w.addEventListener("message", (ev: MessageEvent<WorkerResponse>) => {
+			const data = ev.data;
+			if (!data) return;
+			const req = pending.get(data.id);
+			if (!req) return;
+			pending.delete(data.id);
+			clearTimeout(req.timer);
+			if (data.ok) {
+				req.resolve(data.result);
+			} else {
+				req.reject(new CompilerError({ message: data.message, hint: data.hint }));
+			}
+		});
+
+		w.addEventListener("error", (ev: ErrorEvent) => {
+			teardownWorker(
+				new CompilerError({
+					message: `TS6 cost worker failed: ${ev.message || "unexpected worker error"}`,
+					hint: "Re-run with --format json or omit --cost to isolate TS7 output.",
+				}),
+			);
+		});
+
+		w.addEventListener("messageerror", () => {
+			teardownWorker(
+				new CompilerError({
+					message: "TS6 cost worker returned an unreadable message.",
+					hint: "Re-run without --cost or report this issue.",
+				}),
+			);
+		});
+
+		return w;
+	};
+
+	const measure = async (
+		file: string,
+		positions: readonly CostPosition[],
+		options?: CostMeasureOptions,
+	): Promise<CostMeasureResult> => {
+		const timeoutMs = options?.timeoutMs;
+		if (timeoutMs === undefined || timeoutMs <= 0) {
+			const core = await import("./cost-ts6-core.ts");
+			return core.measureTs6PositionCostsDirect(file, positions, options);
+		}
+
+		const id = nextRequestId++;
+		const w = ensureWorker();
+		const opLabel = options?.timeoutLabel ?? "TS6 cost analysis";
+
+		return new Promise<CostMeasureResult>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				const req = pending.get(id);
+				if (!req) return;
+				pending.delete(id);
+				const sec = Math.max(0.1, Math.round((timeoutMs / 1000) * 10) / 10);
+				const timeoutErr = new TimeoutError({
 					operation: opLabel,
 					timeoutSeconds: sec,
 					message: `Type-check timed out after ${sec}s during ${opLabel} — likely combinatorial/union explosion in a candidate type.`,
 					hint: DEFAULT_TIMEOUT_HINT,
-				}),
-			);
-		}, timeoutMs);
+				});
+				teardownWorker(timeoutErr);
+				reject(timeoutErr);
+			}, timeoutMs);
 
-		const finish = (cb: () => void): void => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			terminateWorker(worker);
-			cb();
-		};
+			pending.set(id, { resolve, reject, timer });
 
-		worker.addEventListener("message", (ev: MessageEvent<WorkerResponse>) => {
-			const data = ev.data;
-			if (!data || data.id !== id) return;
-			finish(() => {
-				if (data.ok) {
-					resolve(data.result);
-				} else {
-					reject(new CompilerError({ message: data.message, hint: data.hint }));
-				}
+			w.postMessage({
+				id,
+				file,
+				positions,
+				options: {
+					cwd: options?.cwd ?? process.cwd(),
+					project: options?.project,
+					includeCombined: options?.includeCombined,
+					includeCheck: options?.includeCheck,
+					virtualFiles: options?.virtualFiles,
+					isolated: options?.isolated,
+				},
 			});
 		});
+	};
 
-		worker.addEventListener("error", (ev: ErrorEvent) => {
-			finish(() => {
-				reject(
-					new CompilerError({
-						message: `TS6 cost worker failed: ${ev.message || "unexpected worker error"}`,
-						hint: "Re-run with --format json or omit --cost to isolate TS7 output.",
-					}),
-				);
-			});
-		});
-
-		worker.addEventListener("messageerror", () => {
-			finish(() => {
-				reject(
-					new CompilerError({
-						message: "TS6 cost worker returned an unreadable message.",
-						hint: "Re-run without --cost or report this issue.",
-					}),
-				);
-			});
-		});
-
-		worker.postMessage({
-			id,
-			file,
-			positions,
-			options: {
-				cwd: options.cwd ?? process.cwd(),
-				project: options.project,
-				includeCombined: options.includeCombined,
-				includeCheck: options.includeCheck,
-				virtualFiles: options.virtualFiles,
-				isolated: options.isolated,
-			},
-		});
-	});
+	return {
+		measure,
+		close: () => {
+			teardownWorker();
+		},
+		workerSpawns: () => spawns,
+	};
 }
 
 /**
@@ -138,7 +198,12 @@ export async function measureTs6PositionCosts(
 	options?: CostMeasureOptions,
 ): Promise<CostMeasureResult> {
 	if (options?.timeoutMs !== undefined && options.timeoutMs > 0) {
-		return runWithWorkerTimeout(file, positions, options, options.timeoutMs);
+		const session = createTs6CostSession();
+		try {
+			return await session.measure(file, positions, options);
+		} finally {
+			session.close();
+		}
 	}
 	const core = await import("./cost-ts6-core.ts");
 	return core.measureTs6PositionCostsDirect(file, positions, options);

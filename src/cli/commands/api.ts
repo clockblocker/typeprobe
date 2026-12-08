@@ -34,7 +34,9 @@ export const apiCommand = Command.make(
 		limit: Flag.Int("limit").pipe(
 			Flag.withAlias("n"),
 			Flag.optional,
-			Flag.withDescription("Max exports to print in listing mode (default 40; 0 for all)."),
+			Flag.withDescription(
+				"Max exports returned in listing/namespace mode (default 40, or 50 for namespace drill-down; 0 for all; applies to both compact and JSON).",
+			),
 		),
 		inherited: Flag.Boolean("inherited").pipe(
 			Flag.withDefault(false),
@@ -45,7 +47,13 @@ export const apiCommand = Command.make(
 		full: Flag.Boolean("full").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Disable listing truncation; with dotted member drill-down (e.g. Codec.pipe --full), expand all overloads.",
+				"Disable signature, member, and overload truncation (use --limit 0 to list all exports).",
+			),
+		),
+		maxChars: Flag.Int("max-chars").pipe(
+			Flag.optional,
+			Flag.withDescription(
+				"Cap printed signature length per export in compact mode (default 360 in listing mode, 4000 when targeting symbols; 0 = unlimited; JSON is never truncated).",
 			),
 		),
 		docs: Flag.Boolean("docs").pipe(
@@ -74,7 +82,13 @@ export const apiCommand = Command.make(
 				yield* emitStdout(encodeJson(ApiOutputSchema, output));
 				return;
 			}
-			yield* emitStdout(renderApiCompact(output, { full: config.full, targeted }));
+			yield* emitStdout(
+				renderApiCompact(output, {
+					full: config.full,
+					targeted,
+					maxChars: Option.getOrUndefined(config.maxChars),
+				}),
+			);
 		}),
 ).pipe(
 	Command.withDescription(

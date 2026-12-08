@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
+import { TargetParseError } from "../errors.ts";
 import {
+	close,
 	expectType,
 	expectTypes,
 	inferredCompletions,
@@ -136,5 +138,23 @@ describe("typeprobe/testing (async TS7 + lazy TS6 cost)", () => {
 				maxInstantiations: 1,
 			}),
 		).rejects.toBeInstanceOf(TypeExpectationError);
+
+		// Zero-check guard on expectTypes matches expectType
+		await expect(
+			expectTypes(costFile, {
+				types: [{ name: "light" }],
+			}),
+		).rejects.toBeInstanceOf(TargetParseError);
+
+		// includeDocs + timeoutMs + close() work cleanly and allow subsequent lazy recreation
+		const withDocsAndTimeout = await expectTypes(jsdocFile, {
+			includeDocs: true,
+			timeoutMs: 15_000,
+			types: [{ name: "formatCurrency", readable: true, includeDocs: true }],
+		});
+		expect(withDocsAndTimeout.types).toHaveLength(1);
+		await close();
+		const afterClose = await inferredType(sampleFile, { name: "add" });
+		expect(afterClose).toContain("number");
 	});
 });

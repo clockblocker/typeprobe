@@ -125,7 +125,7 @@ export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
 
 **Problem:** Chasing `0`-instantiation toy scores on `eval --cost` can tempt you into widening public generic constraints with sentinel types (`unique symbol`, e.g. `L extends Language | All = All`) or layering conditional dispatch branches (`[L] extends [All] ? ... : ...`). Those patterns pass isolated concrete checks while breaking TypeScript's covariant and lazy assignability shortcuts for downstream generic callers (`<L extends SubUnion>`), triggering `TS2590` (*Expression produces a union type that is too complex to represent*) or type-checker hangs in real codebases.
 
-**Pattern:** Keep public generic constraints clean (`L extends Language = Language`), verify every candidate against a real downstream generic call site with `typeprobe eval --timeout 15`, and if you hit `TS2590` or a timeout, simplify the underlying type representation rather than stacking conditional workarounds:
+**Pattern:** Keep public generic constraints clean (`L extends Language = Language`), verify every candidate against a real downstream generic call site with `typeprobe eval -p tsconfig.json`, and if you hit `TS2590` or a timeout, simplify the underlying type representation rather than stacking conditional workarounds:
 
 ```ts
 // Avoid: sentinel constraint + conditional dispatch breaks generic assignability shortcuts
@@ -139,7 +139,7 @@ export type Entry<L extends Language = Language> = EntryMap[L];
 
 ```bash
 # Always probe a real downstream generic caller, not just a concrete literal call
-typeprobe eval --timeout 15 --cost -p tsconfig.json <<'EOF'
+typeprobe eval --cost -p tsconfig.json <<'EOF'
 import type { Entry, SubLanguage } from "./src/types.ts";
 export declare function consume<L extends SubLanguage>(e: Entry<L>): Entry;
 EOF
@@ -197,7 +197,7 @@ Run `typeprobe guide --agents-md` to emit this 3-line block for coding-agent ins
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
 - Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```

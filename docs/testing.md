@@ -62,8 +62,9 @@ Common selector options (`BaseSelectorOptions`):
 | Option | Default | Description |
 | --- | --- | --- |
 | `project` | nearest `tsconfig.json` | Explicit `tsconfig.json` path or directory. |
+| `timeoutMs` | `undefined` | Optional per-call timeout in milliseconds (leave unset to keep in-process TS6 cost cache warm across tests). |
 | `full` | `true` | Untruncated types by default so snapshots catch nested drift. |
-| `includeDocs` | `false` | Include JSDoc/TSDoc documentation in `inferredTypeInfo`. |
+| `includeDocs` | `false` | Include JSDoc/TSDoc documentation in `inferredTypeInfo` and `expectTypes`. |
 | `sortUnions` | `false` | Sort union members deterministically (`null`, `undefined` last). |
 
 ---
@@ -87,7 +88,7 @@ Asserts one or more checks on a single target and resolves to `Promise<ExpectedT
 
 ### `expectTypes(file, selector)`
 
-Batch-hovers an array of targets in one TS7 pass. Supports shared defaults (`project`, `full`, `sortUnions`, `readable`, `noAny`) that individual rows can override, plus an optional **combined single-checker group budget** (`maxInstantiations`, `maxTypes`) across all rows.
+Batch-hovers an array of targets in one TS7 pass. Supports shared defaults (`project`, `timeoutMs`, `full`, `includeDocs`, `sortUnions`, `readable`, `noAny`) that individual rows can override, plus an optional **combined single-checker group budget** (`maxInstantiations`, `maxTypes`) across all rows. Throws `TargetParseError` if neither group nor per-row checks are provided.
 
 ```ts
 const result = await expectTypes(mod, {
@@ -146,6 +147,7 @@ const byTarget = await inferredTypeCost(mod, {
 - `typeReadabilityIssues(printed, rules?)` — pure synchronous analyzer over a printed type string (uses TS7's scanner so string literals are never misread as type syntax).
 - `computeTypeMetrics(printed)` — returns deterministic `{ chars, nodes, depth, unionMembers, intersections }`.
 - `DEFAULT_UTILITY_TYPES` — default list of flagged unresolved utility types (`Omit`, `Pick`, `Partial`, `Required`, `Readonly`, `Exclude`, `Extract`, `NonNullable`, `ReturnType`, `Parameters`, `ConstructorParameters`, `InstanceType`, `Awaited`, `ThisParameterType`, `OmitThisParameter`).
+- `await close()` — explicitly close the shared TS7 session and clear cached TS6 cost programs/workers (optional; idle child processes are auto-`unref()`'d).
 
 ---
 

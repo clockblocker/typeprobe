@@ -12,30 +12,36 @@ import type {
 } from "../schema.ts";
 
 export const DEFAULT_MAX_CHARS = 4000;
+export const DEFAULT_DIFF_MAX_CHARS = 600;
 const MAX_LISTED_OVERLOADS = 3;
 const MAX_INLINE_ISSUES = 5;
 const MAX_HOVER_ISSUES = 10;
 const MAX_GATE_VIOLATIONS = 15;
+const MULTI_FILE_COLLAPSE_THRESHOLD = 5;
 
 function summarizeCompactIssues(
 	issues: readonly ReadabilityIssue[],
 	limit: number,
 	subject: string,
 	indent: string,
+	options: { readonly prefix?: string; readonly useText?: boolean } = {},
 ): string[] {
 	if (issues.length === 0) return [];
-	const grouped: Array<{ readonly rule: string; readonly message: string; count: number }> = [];
+	const prefix = options.prefix ?? "!";
+	const useText = options.useText ?? false;
+	const grouped: Array<{ readonly rule: string; readonly body: string; count: number }> = [];
 	const byKey = new Map<
 		string,
-		{ readonly rule: string; readonly message: string; count: number }
+		{ readonly rule: string; readonly body: string; count: number }
 	>();
 	for (const issue of issues) {
-		const key = `${issue.rule}\0${issue.message}`;
+		const body = useText ? issue.text : issue.message;
+		const key = `${issue.rule}\0${body}`;
 		const hit = byKey.get(key);
 		if (hit) {
 			hit.count++;
 		} else {
-			const entry = { rule: issue.rule, message: issue.message, count: 1 };
+			const entry = { rule: issue.rule, body, count: 1 };
 			byKey.set(key, entry);
 			grouped.push(entry);
 		}
@@ -44,7 +50,7 @@ function summarizeCompactIssues(
 	const shownCount = visible.reduce((sum, g) => sum + g.count, 0);
 	const out = visible.map((g) => {
 		const repeat = g.count > 1 ? ` (×${g.count})` : "";
-		return `${indent}! [${g.rule}] ${g.message}${repeat}`;
+		return `${indent}${prefix} [${g.rule}] ${g.body}${repeat}`;
 	});
 	const remaining = issues.length - shownCount;
 	if (remaining > 0) {
@@ -166,7 +172,7 @@ function renderSingleHover(
 	if (capped.truncated) {
 		const unionNote = res.unionMembers ? `, union of ${fmtNum(res.unionMembers)} members` : "";
 		lines.push(
-			`… truncated (${fmtNum(capped.total)} chars total${unionNote}; pass --max-chars 0 for all)`,
+			`… truncated (${fmtNum(capped.total)} chars total${unionNote}; pass --full or --max-chars 0 for all)`,
 		);
 	}
 
@@ -241,26 +247,55 @@ export function renderHoverCompact(
 		readonly maxChars?: number;
 		readonly full?: boolean;
 		readonly showOkReadability?: boolean;
+		readonly gateFailures?: readonly string[];
 	} = {},
 ): string {
 	const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
 	const full = options.full ?? false;
 	const multi = output.results.length > 1;
 	const showOkReadability = options.showOkReadability ?? false;
-	return output.results
+	const body = output.results
 		.map((res) => renderSingleHover(res, { maxChars, full, multi, showOkReadability }))
 		.join("\n\n");
+	if (options.gateFailures && options.gateFailures.length > 0) {
+		return `${body}\n\nFAILED: ${options.gateFailures.join(", ")}`;
+	}
+	return body;
 }
 
 export function renderAuditCompact(
 	output: AuditOutput,
-	options: { readonly maxChars?: number; readonly top?: number } = {},
+	options: {
+		readonly maxChars?: number;
+		readonly top?: number;
+		readonly full?: boolean;
+		readonly explicitSort?: boolean;
+	} = {},
 ): string {
 	const maxChars = options.maxChars ?? 320;
 	const top = options.top ?? 30;
+	const full = options.full ?? false;
+	const explicitSort = options.explicitSort ?? false;
+	const collapseCleanFiles =
+		output.files.length > MULTI_FILE_COLLAPSE_THRESHOLD && !full && top > 0;
 	const sections: string[] = [];
 
-	for (const f of output.files) {
+	const filesToRender = collapseCleanFiles
+		? [...output.files].sort((a, b) => {
+				const maxCharsOf = (file: (typeof output.files)[number]) =>
+					file.symbols.reduce((m, s) => Math.max(m, s.metrics.chars), 0);
+				return (
+					b.totals.issues - a.totals.issues ||
+					(b.combinedCost?.instantiations ?? 0) - (a.combinedCost?.instantiations ?? 0) ||
+					maxCharsOf(b) - maxCharsOf(a) ||
+					a.file.localeCompare(b.file)
+				);
+			})
+		: output.files;
+
+	let collapsedCleanCount = 0;
+
+	for (const f of filesToRender) {
 		const headerParts = [
 			`${f.totals.symbols} symbol${f.totals.symbols === 1 ? "" : "s"}`,
 			`${f.totals.issues} issue${f.totals.issues === 1 ? "" : "s"}`,
@@ -277,7 +312,15 @@ export function renderAuditCompact(
 				`check: ${fmtNum(f.checkCost.instantiations)} inst, ${fmtNum(f.checkCost.types)} types`,
 			);
 		}
-		const lines = [`## ${relPath(f.file)} (${headerParts.join(" | ")})`];
+		const header = `## ${relPath(f.file)} (${headerParts.join(" | ")})`;
+
+		if (collapseCleanFiles && f.totals.issues === 0) {
+			collapsedCleanCount++;
+			sections.push(header);
+			continue;
+		}
+
+		const lines = [header];
 
 		if (f.symbols.length === 0) {
 			lines.push(
@@ -285,7 +328,24 @@ export function renderAuditCompact(
 			);
 		}
 
-		const visible = top > 0 && f.symbols.length > top ? f.symbols.slice(0, top) : f.symbols;
+		const hasCost = Boolean(f.combinedCost) || f.symbols.some((s) => s.cost !== undefined);
+		const orderedSymbols =
+			!explicitSort && !hasCost && top > 0 && f.symbols.length > top
+				? [...f.symbols].sort((a, b) => {
+						const aHas = a.issues.length > 0 ? 0 : 1;
+						const bHas = b.issues.length > 0 ? 0 : 1;
+						if (aHas !== bHas) return aHas - bHas;
+						return (
+							b.metrics.chars - a.metrics.chars ||
+							b.metrics.nodes - a.metrics.nodes ||
+							a.name.localeCompare(b.name) ||
+							a.line - b.line
+						);
+					})
+				: f.symbols;
+
+		const visible =
+			top > 0 && orderedSymbols.length > top ? orderedSymbols.slice(0, top) : orderedSymbols;
 		for (const sym of visible) {
 			const sig = capText(sym.signature, maxChars);
 			const sizePart = `${fmtNum(sym.metrics.chars)}c, d${sym.metrics.depth}`;
@@ -300,13 +360,19 @@ export function renderAuditCompact(
 			lines.push(...summarizeCompactIssues(sym.issues, MAX_INLINE_ISSUES, sym.name, "    "));
 		}
 
-		if (visible.length < f.symbols.length) {
+		if (visible.length < orderedSymbols.length) {
 			lines.push(
-				`  … and ${f.symbols.length - visible.length} more symbols (pass --top 0 for all)`,
+				`  … and ${orderedSymbols.length - visible.length} more symbols (pass --top 0 for all)`,
 			);
 		}
 
 		sections.push(lines.join("\n"));
+	}
+
+	if (collapsedCleanCount > 0) {
+		sections.push(
+			`… ${collapsedCleanCount} clean file${collapsedCleanCount === 1 ? "" : "s"} collapsed to 1-line summaries (pass --full or --top 0 to expand all files)`,
+		);
 	}
 
 	if (output.projectCost) {
@@ -323,16 +389,31 @@ export function renderAuditCompact(
 	return sections.join("\n\n");
 }
 
-export function renderDiffCompact(output: DiffOutput): string {
+export function renderDiffCompact(
+	output: DiffOutput,
+	options: { readonly maxChars?: number } = {},
+): string {
+	const maxChars = options.maxChars ?? DEFAULT_DIFF_MAX_CHARS;
 	const { summary } = output;
 	const header = `# Type Surface Diff vs ${output.baseRef} (${output.filesChecked.length} files | +${summary.added} -${summary.removed} ~${summary.changed} | ${summary.regressions} regression${summary.regressions === 1 ? "" : "s"})`;
 
 	if (output.filesChecked.length === 0) {
-		return `${header}\nNo modified TypeScript files.`;
+		const tip =
+			output.baseRef === "HEAD"
+				? " (Tip: if changes are already committed, run `typeprobe diff main` or `typeprobe diff HEAD~1`.)"
+				: "";
+		return `${header}\nNo modified TypeScript files.${tip}`;
 	}
 	if (output.changes.length === 0) {
 		return `${header}\nNo exported type-surface changes.`;
 	}
+
+	const fmtSig = (sig: string): string => {
+		const capped = capText(sig, maxChars);
+		return capped.truncated
+			? `${capped.text} … (${fmtNum(capped.total)} chars; pass --full)`
+			: capped.text;
+	};
 
 	const lines = [header];
 	for (const ch of output.changes) {
@@ -343,28 +424,40 @@ export function renderDiffCompact(output: DiffOutput): string {
 
 		if (ch.kind === "added") {
 			lines.push(
-				`${marker} ${loc} ${ch.name} (${ch.symbolKind})${flag}: ${capText(ch.after ?? "", 300).text}`,
+				`${marker} ${loc} ${ch.name} (${ch.symbolKind})${flag}: ${fmtSig(ch.after ?? "")}`,
 			);
 		} else if (ch.kind === "removed") {
 			lines.push(
-				`${marker} ${loc} ${ch.name} (${ch.symbolKind}): ${capText(ch.before ?? "", 300).text}`,
+				`${marker} ${loc} ${ch.name} (${ch.symbolKind}): ${fmtSig(ch.before ?? "")}`,
 			);
 		} else {
 			lines.push(`${marker} ${loc} ${ch.name} (${ch.symbolKind})${flag}`);
-			lines.push(`    - ${capText(ch.before ?? "", 300).text}`);
-			lines.push(`    + ${capText(ch.after ?? "", 300).text}`);
+			lines.push(`    - ${fmtSig(ch.before ?? "")}`);
+			lines.push(`    + ${fmtSig(ch.after ?? "")}`);
 		}
 
-		if (ch.introducedAny) {
-			lines.push("    ! [any-leak] Newly introduced `any` in exported type.");
-		}
-		for (const issue of ch.newIssues) {
-			if (issue.rule === "any-leak" && ch.introducedAny) continue;
-			lines.push(`    ! [${issue.rule}] ${issue.message}`);
-		}
-		for (const issue of ch.resolvedIssues) {
-			lines.push(`    ✓ resolved [${issue.rule}] ${issue.text}`);
-		}
+		const effectiveNewIssues: readonly ReadabilityIssue[] =
+			ch.introducedAny && !ch.newIssues.some((i) => i.rule === "any-leak")
+				? [
+						{
+							rule: "any-leak",
+							text: "any",
+							offset: 0,
+							message: "Newly introduced `any` in exported type.",
+						},
+						...ch.newIssues,
+					]
+				: ch.newIssues;
+
+		lines.push(
+			...summarizeCompactIssues(effectiveNewIssues, MAX_INLINE_ISSUES, ch.name, "    "),
+		);
+		lines.push(
+			...summarizeCompactIssues(ch.resolvedIssues, MAX_INLINE_ISSUES, ch.name, "    ", {
+				prefix: "✓ resolved",
+				useText: true,
+			}),
+		);
 	}
 
 	return lines.join("\n");
@@ -380,7 +473,14 @@ export function renderApiCompact(
 ): string {
 	const targeted = options.targeted ?? false;
 	const full = options.full ?? false;
-	const cap = full || targeted ? 0 : (options.maxChars ?? 360);
+	const cap =
+		options.maxChars !== undefined
+			? Math.max(0, options.maxChars)
+			: full
+				? 0
+				: targeted
+					? DEFAULT_MAX_CHARS
+					: 360;
 
 	const lines = [
 		`# ${output.specifier} (${output.matchedExports}/${output.totalExports} exports)`,
@@ -394,11 +494,13 @@ export function renderApiCompact(
 		return lines.join("\n");
 	}
 
+	const truncNote = (total: number) => ` … (${fmtNum(total)} chars; pass --full)`;
+
 	for (const exp of output.exports) {
 		const sig = capText(exp.signature, cap);
 		const locSuffix = targeted && exp.location ? ` — ${exp.location}` : "";
 		lines.push(
-			`- ${exp.name} (${exp.kind}${locSuffix}): ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
+			`- ${exp.name} (${exp.kind}${locSuffix}): ${sig.text}${sig.truncated ? truncNote(sig.total) : ""}`,
 		);
 
 		if (exp.overloads?.length) {
@@ -422,20 +524,16 @@ export function renderApiCompact(
 		if (exp.interfaceSignature) {
 			const iface = capText(exp.interfaceSignature, cap);
 			lines.push(
-				`    interface: ${iface.text}${iface.truncated ? ` … (${fmtNum(iface.total)} chars)` : ""}`,
+				`    interface: ${iface.text}${iface.truncated ? truncNote(iface.total) : ""}`,
 			);
 		}
 		if (exp.classSignature) {
 			const cls = capText(exp.classSignature, cap);
-			lines.push(
-				`    class: ${cls.text}${cls.truncated ? ` … (${fmtNum(cls.total)} chars)` : ""}`,
-			);
+			lines.push(`    class: ${cls.text}${cls.truncated ? truncNote(cls.total) : ""}`);
 		}
 		if (exp.typeSignature) {
 			const ty = capText(exp.typeSignature, cap);
-			lines.push(
-				`    type: ${ty.text}${ty.truncated ? ` … (${fmtNum(ty.total)} chars)` : ""}`,
-			);
+			lines.push(`    type: ${ty.text}${ty.truncated ? truncNote(ty.total) : ""}`);
 		}
 		if (exp.namespaceSummary) {
 			lines.push(`    ${exp.namespaceSummary}`);
@@ -457,7 +555,7 @@ export function renderApiCompact(
 
 export function renderEvalCompact(
 	output: EvalOutput,
-	options: { readonly maxChars?: number } = {},
+	options: { readonly maxChars?: number; readonly gateFailures?: readonly string[] } = {},
 ): string {
 	const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
 	const sections: string[] = [];
@@ -494,13 +592,17 @@ export function renderEvalCompact(
 				? ` [${fmtNum(sym.cost.instantiations)} inst, ${fmtNum(sym.cost.types)} types | ${sizePart}]`
 				: ` [${sizePart}]`;
 			sLines.push(
-				`- ${sym.name} (${sym.kind}, L${sym.line})${badge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars)` : ""}`,
+				`- ${sym.name} (${sym.kind}, L${sym.line})${badge}: ${sig.text}${sig.truncated ? ` … (${fmtNum(sig.total)} chars; pass --full)` : ""}`,
 			);
 			sLines.push(...summarizeCompactIssues(sym.issues, MAX_INLINE_ISSUES, sym.name, "    "));
 		}
 		sections.push(sLines.join("\n"));
 	} else if (costParts.length > 0) {
 		sections.push(`## Cost${costSuffix}`);
+	}
+
+	if (options.gateFailures && options.gateFailures.length > 0) {
+		sections.push(`FAILED: ${options.gateFailures.join(", ")}`);
 	}
 
 	if (sections.length === 0) {

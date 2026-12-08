@@ -5,20 +5,20 @@ import { emitStdout } from "../shared.ts";
 const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & Agent CLI
 
 ## When to Use Which Command
-1. **Audit exported types & CI budgets** (files, dirs, \`package.json\` exports, globs — follows barrel re-exports with dedup, defaults to \`--top 30\`, issues first, shows inline \`[... | Xc, dN]\` size/depth):
+1. **Audit exported types & CI budgets** (files, dirs, \`package.json\` exports, globs — follows barrel re-exports with dedup, defaults to \`--top 30\`, issues first, collapses clean files in >5-file audits unless \`--full\` / \`--top 0\`, shows inline \`[... | Xc, dN]\` size/depth):
    \`typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantiations 10000\`
-   - \`--readable\` flags: unresolved \`Omit/Pick/Partial/Readonly/...\`, object \`&\`, \`...\` truncation (\`--no-any\` for \`any\` leaks; exempts \`string & {}\`, \`Readonly<Record<K, V>>\`, Effect \`Data.TaggedError\` / \`Data.Error\`).
-   - Also: \`--sort cost|chars|name|source\` (\`cost\` tie-breaks by \`chars\` desc → \`nodes\` desc → \`name\`), \`--top 0\`, \`--max-type-chars N\`, \`--max-check-instantiations N\`, \`--allow "..."\`, \`--all\`; \`--cost\` shows both \`surface\` export cost and \`check\` body cost.
-2. **Catch PR / refactor type drift** (in-memory TS7 virtual FS overlay, zero repo mutations):
-   \`typeprobe diff HEAD --fail-on-regressions\`
-3. **Inspect 1+ symbols, expressions, or cursor completions in one call** (always reports metrics & readability issues):
-   \`typeprobe hover src/api.ts:createClient src/api.ts:42:result --cost --docs\`
-   \`typeprobe hover src/fixture.ts:12:33 --completions --contains OPEN,CLOSED\` (also \`--cursor end|start|N\`, \`--limit N\`)
-4. **Explore installed packages or local modules** (no grepping huge \`.d.ts\` files; own members by default):
+   - Readability issues & \`any-leak\` are always reported inline; \`--readable\` gates \`utility-type\`/\`object-intersection\`/\`truncation\` and \`--no-any\` gates \`any-leak\` separately (exempts \`string & {}\`, \`Readonly<Record<K, V>>\`, Effect \`Data.TaggedError\` / \`Data.Error\`).
+   - Also: \`--sort cost|chars|name|source\` (\`cost\` tie-breaks by \`chars\` desc → \`nodes\` desc → \`name\`; JSON stays \`source\` unless \`--sort\`/\`--cost\`), \`--top 0\`, \`--full\`, \`--max-type-chars N\`, \`--max-check-instantiations N\`, \`--allow "..."\`, \`--all\`; \`--cost\` reuses one TS6 worker and shows both \`surface\` export cost and \`check\` body cost.
+2. **Catch PR / refactor type drift** (in-memory TS7 virtual FS overlay, zero repo mutations; follows barrel re-exports, reports \`any-leak\` & readability regressions):
+   \`typeprobe diff HEAD --fail-on-regressions\` (also: \`--full\`, \`--max-chars N\`, \`--allow "..."\`, \`--files ...\`)
+3. **Inspect 1+ symbols, expressions, or cursor completions in one call** (untruncated TS7 by default, always reports metrics, readability issues & \`any-leak\`):
+   \`typeprobe hover src/api.ts:createClient src/api.ts:42:result --cost --docs\` (gates: \`--readable\`, \`--no-any\`, \`--allow "..."\`; compact cap: \`--full\` / \`--max-chars N\`)
+   \`typeprobe hover src/fixture.ts:12:33 --completions --contains OPEN,CLOSED\` (also \`--cursor end|start|N\` — implies \`--completions\`, \`--limit N\`)
+4. **Explore installed packages or local modules** (isolated virtual tsconfig for packages, zero \`.d.ts\` grepping; own members capped at 40 when targeted, \`--max-chars 4000\`):
    \`typeprobe api effect/Schema Codec Decoder Struct Struct.Fields -p tsconfig.json\`
-   (also: \`--grep <re>\` filters listings OR members on targeted symbols like \`api typescript/unstable/async Checker --grep "Export|Alias"\`, \`--inherited\`, \`Codec.pipe --full\`, \`typeprobe api ./packages/pkg\`)
-5. **Type-check, inspect, or test cursor completions on a snippet inside the project's real \`tsconfig.json\` & \`node_modules\`** (fast single-file isolated mode by default — inherits \`compilerOptions\`/\`paths\`/\`customConditions\` without loading \`tsconfig.include\`; pass \`--full-project\` only when relying on unimported ambient \`.d.ts\` files or module augmentations; supports \`--readable\`, \`--no-any\`, \`--cost\`):
-   - Fast single-file prototyping (distributive conditionals, nested lookups, large unions): use \`typeprobe eval --timeout 15 -p tsconfig.json\` instead of scratch \`tsconfig.json\` + raw \`tsc\` — runs isolated by default and hard-kills combinatorial hangs cleanly.
+   (also: \`--grep <re>\` filters listings OR members on targeted symbols like \`api typescript/unstable/async Checker --grep "Export|Alias"\`, \`--inherited\`, \`--full\` expands all members/overloads/signatures, \`--limit N\`, \`typeprobe api ./packages/pkg\`)
+5. **Type-check, inspect, or test cursor completions on a snippet inside the project's real \`tsconfig.json\` & \`node_modules\`** (fast single-file isolated mode by default — inherits \`compilerOptions\`/\`paths\`/\`customConditions\` without loading \`tsconfig.include\`; pass \`--full-project\` only when relying on unimported ambient \`.d.ts\` files or module augmentations; supports \`--readable\`, \`--no-any\`, \`--allow "..."\`, \`--cost\`, \`--full\`):
+   - Fast single-file prototyping (distributive conditionals, nested lookups, large unions): use \`typeprobe eval -p tsconfig.json\` instead of scratch \`tsconfig.json\` + raw \`tsc\` — isolated by default with a 20s watchdog that hard-kills combinatorial hangs cleanly.
    - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval -p tsconfig.json\`
    - Bash: \`typeprobe eval -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
    - Open-union autocomplete check (zero fixture files): \`typeprobe eval --completions --contains OPEN,CLOSED <<< 'type S = "OPEN" | "CLOSED" | (string & {}); const s: S = "/*|*/";'\`
@@ -28,7 +28,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 - Annotate exported schema/factory boundaries (\`export const X: Schema.Decoder<T>\` / \`Schema.Codec<T>\`) to stop recursive inference and \`.d.ts\` bloat.
 - Open literal unions: use \`"a" | "b" | (string & {})\` (verify autocomplete with CLI \`eval --completions --contains a,b\` / \`hover --completions\`, or \`inferredCompletions\` when \`typeprobe\` is already in \`package.json\`; never \`Exclude\`).
 - Never game \`--cost\` by erasing compile-time verification (\`as unknown as\`, \`Record<string, AnySchema>\`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin \`CodecLike\` / mapped wrappers if Effect's full \`Schema.Codec\` hierarchy is hot).
-- Preserve clean generic constraints & pivot fast on \`TS2590\` / timeout: never widen public generic constraints with sentinel types (\`unique symbol\`, e.g. \`L extends Language | All = All\`) or layer conditional dispatch branches just to chase \`0\`-inst toy scores — that breaks TypeScript's covariant/lazy assignability shortcuts for downstream generic callers (\`<L extends SubUnion>\`). Always test a real downstream generic call site via \`typeprobe eval --timeout 15\`, and if you hit \`TS2590\` or a timeout, simplify the representation rather than layering conditional workarounds.
+- Preserve clean generic constraints & pivot fast on \`TS2590\` / timeout: never widen public generic constraints with sentinel types (\`unique symbol\`, e.g. \`L extends Language | All = All\`) or layer conditional dispatch branches just to chase \`0\`-inst toy scores — that breaks TypeScript's covariant/lazy assignability shortcuts for downstream generic callers (\`<L extends SubUnion>\`). Always test a real downstream generic call site via \`typeprobe eval -p tsconfig.json\`, and if you hit \`TS2590\` or a timeout, simplify the representation rather than layering conditional workarounds.
 - Stopping rule: once readability issues = \`0\`, \`surface\` cost is low (\`<1k\` inst/module), and \`tsc\` check time is fast, stop micro-optimizing \`check\` cost.
 
 ## \`typeprobe/testing\` (run \`typeprobe guide --testing\` for copy-paste example, portability rule & result shapes)
@@ -63,7 +63,8 @@ test("public types stay readable and cheap", async () => {
 ## Targets & Options
 - **file**: \`string | URL\` (prefer \`import.meta.url\` or \`new URL("./file.ts", import.meta.url)\`)
 - **target**: \`{ name, line? }\` | \`{ line, text, occurrence? }\` | \`{ line, column }\` (1-based)
-- **base options**: \`project?: string\`, \`full?: boolean\` (default \`true\`), \`includeDocs?: boolean\`, \`sortUnions?: boolean\`
+- **base options**: \`project?: string\`, \`timeoutMs?: number\`, \`full?: boolean\` (default \`true\`), \`includeDocs?: boolean\`, \`sortUnions?: boolean\`
+- **cleanup**: \`await close()\` closes the shared TS7 session and clears TS6 caches (optional; idle processes are auto-\`unref()\`'d).
 - **expectType checks**: \`printed?: string\`, \`readable?: boolean | ReadabilityRules\`, \`noAny?: boolean\`, \`maxChars?: number\`, \`maxNodes?: number\`, \`maxDepth?: number\`, \`maxInstantiations?: number\`, \`maxTypes?: number\`
 - **ReadabilityRules**: \`{ utilityTypes?: string[] | false, objectIntersections?: boolean, truncation?: boolean, noAny?: boolean, maxChars?: number, allow?: string[] }\`
 - **inferredCompletions**: \`{ line, text, occurrence?, cursor?: "end" | "start", project? }\` or \`{ line, column, project? }\`

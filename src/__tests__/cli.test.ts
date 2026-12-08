@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { measureTs6PositionCosts } from "../core/cost-ts6.ts";
+import { createTs6CostSession, measureTs6PositionCosts } from "../core/cost-ts6.ts";
 import { TimeoutError } from "../errors.ts";
 
 const repoRoot = path.resolve(import.meta.dir, "..", "..");
@@ -595,6 +595,7 @@ describe("typeprobe v5 Effect CLI", () => {
 			const statusChange = diff.changes.find((c) => c.name === "getStatus");
 			expect(statusChange?.kind).toBe("changed");
 			expect(statusChange?.introducedAny).toBe(true);
+			expect(statusChange?.newIssues.some((i) => i.rule === "any-leak")).toBe(true);
 			expect(statusChange?.regressed).toBe(true);
 
 			const pubUser = diff.changes.find((c) => c.name === "PublicUser");
@@ -815,6 +816,334 @@ describe("typeprobe v5 Effect CLI", () => {
 			},
 		);
 		expect(recovered.costs[0]!.types).toBeGreaterThan(0);
+	}, 20_000);
+
+	test("api isolates package probes, expands top-level overloads with --full, and caps targeted members/chars", () => {
+		// 1. Isolated <pkg> probe ignores unrelated broken tsconfig.include files & works when include excludes src/
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-api-iso-"));
+		try {
+			fs.mkdirSync(path.join(tmpDir, "only-here"), { recursive: true });
+			fs.mkdirSync(path.join(tmpDir, "node_modules", "fake-demo-pkg"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+					},
+					include: ["only-here/**/*.ts"],
+				}),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "only-here", "broken.ts"),
+				"export const bad: number = 'oops';\n",
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "node_modules", "fake-demo-pkg", "package.json"),
+				JSON.stringify({ name: "fake-demo-pkg", types: "./index.d.ts" }),
+			);
+			const manyProps = Array.from(
+				{ length: 210 },
+				(_, i) => `  readonly p${i}: string;`,
+			).join("\n");
+			fs.writeFileSync(
+				path.join(tmpDir, "node_modules", "fake-demo-pkg", "index.d.ts"),
+				`export interface BaseLarge {\n${manyProps}\n}\nexport interface SubLarge extends BaseLarge { readonly ownA: number; }\n`,
+			);
+
+			const isolatedApi = runCli(
+				["api", "fake-demo-pkg", "SubLarge", "-p", path.join(tmpDir, "tsconfig.json")],
+				{ cwd: tmpDir },
+			);
+			expect(isolatedApi.exitCode).toBe(0);
+			expect(isolatedApi.stdout).toContain("interface SubLarge extends BaseLarge");
+			expect(isolatedApi.stdout).toContain("ownA: number");
+
+			// Under --full --inherited, inherited props are NOT capped at 200
+			const fullInherited = runCli(
+				[
+					"api",
+					"fake-demo-pkg",
+					"SubLarge",
+					"--inherited",
+					"--full",
+					"-p",
+					path.join(tmpDir, "tsconfig.json"),
+				],
+				{ cwd: tmpDir },
+			);
+			expect(fullInherited.exitCode).toBe(0);
+			expect(fullInherited.stdout).toContain("p209: string");
+			expect(fullInherited.stdout).not.toContain("pass --grep <re> or --full");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+
+		// 2. Top-level function overload expansion: `api effect/Function pipe --full` expands instead of repeating hint
+		const pipeCollapsed = runCli(["api", "effect/Function", "pipe"]);
+		expect(pipeCollapsed.exitCode).toBe(0);
+		expect(pipeCollapsed.stdout).toContain("more overloads; pass pipe --full");
+
+		const pipeFull = runCli(["api", "effect/Function", "pipe", "--full"]);
+		expect(pipeFull.exitCode).toBe(0);
+		expect(pipeFull.stdout).not.toContain("more overloads");
+
+		// 3. Large targeted symbol without --full is capped at 40 own members + 4000 chars (never dumps 30KB+)
+		const checkerCapped = runCli(["api", "typescript/unstable/async", "Checker"]);
+		expect(checkerCapped.exitCode).toBe(0);
+		expect(checkerCapped.stdout).toContain("pass --grep <re> or --full");
+		expect(checkerCapped.stdout.length).toBeLessThan(6_000);
+
+		const checkerTiny = runCli([
+			"api",
+			"typescript/unstable/async",
+			"Checker",
+			"--max-chars",
+			"120",
+		]);
+		expect(checkerTiny.exitCode).toBe(0);
+		expect(checkerTiny.stdout).toContain("chars; pass --full)");
+	}, 20_000);
+
+	test("any-leak inline visibility, separate --readable/--no-any gates, --allow, --full, and --cursor completions", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-gates-"));
+		try {
+			const modPath = path.join(tmpDir, "mod.ts");
+			const longFields = Array.from({ length: 120 }, (_, i) => `readonly f${i}: string`).join(
+				"; ",
+			);
+			fs.writeFileSync(
+				modPath,
+				[
+					"export const leaky = (x: any): any => x;",
+					"export interface Base { readonly id: string; readonly name: string }",
+					"export type Inter = Base & { extra: string };",
+					`export type VeryWide = { ${longFields} };`,
+					"",
+				].join("\n"),
+			);
+
+			// 1. audit reports any-leak inline without --no-any (exit 0), passes --readable on any-only, fails --no-any
+			const anyOnlyFile = path.join(tmpDir, "any-only.ts");
+			fs.writeFileSync(anyOnlyFile, "export const leaky = (x: any): any => x;\n");
+			const auditDefault = runCli(["audit", anyOnlyFile, "--format", "json"]);
+			expect(auditDefault.exitCode).toBe(0);
+			const auditJson = JSON.parse(auditDefault.stdout) as {
+				files: Array<{
+					totals: { issues: number };
+					symbols: Array<{ issues: Array<{ rule: string }> }>;
+				}>;
+			};
+			expect(auditJson.files[0]!.totals.issues).toBeGreaterThan(0);
+			expect(auditJson.files[0]!.symbols[0]!.issues.some((i) => i.rule === "any-leak")).toBe(
+				true,
+			);
+			// --readable does NOT fail on any-only!
+			expect(runCli(["audit", anyOnlyFile, "--readable"]).exitCode).toBe(0);
+			// --no-any DOES fail on any-only!
+			expect(runCli(["audit", anyOnlyFile, "--no-any"]).exitCode).toBe(1);
+
+			// 2. hover: default untruncated JSON + inline any-leak + separate --readable / --no-any + --allow + --full + FAILED cue
+			const hoverWideJson = runCli(["hover", `${modPath}:VeryWide`, "--format", "json"]);
+			expect(hoverWideJson.exitCode).toBe(0);
+			const hoverWideParsed = JSON.parse(hoverWideJson.stdout) as {
+				results: Array<{ signature: string }>;
+			};
+			expect(hoverWideParsed.results[0]!.signature).toContain("f119: string");
+
+			const hoverWideCapped = runCli(["hover", `${modPath}:VeryWide`, "--max-chars", "80"]);
+			expect(hoverWideCapped.exitCode).toBe(0);
+			expect(hoverWideCapped.stdout).toContain("pass --full or --max-chars 0 for all");
+
+			const hoverWideFull = runCli(["hover", `${modPath}:VeryWide`, "--full"]);
+			expect(hoverWideFull.exitCode).toBe(0);
+			expect(hoverWideFull.stdout).toContain("f119: string");
+			expect(hoverWideFull.stdout).not.toContain("truncated");
+
+			const hoverAnyReadable = runCli(["hover", `${modPath}:leaky`, "--readable"]);
+			expect(hoverAnyReadable.exitCode).toBe(0);
+			expect(hoverAnyReadable.stdout).toContain("[any-leak]");
+
+			const hoverAnyFail = runCli(["hover", `${modPath}:leaky`, "--no-any"]);
+			expect(hoverAnyFail.exitCode).toBe(1);
+			expect(hoverAnyFail.stdout).toContain("FAILED: --no-any gate");
+
+			const hoverInterFail = runCli(["hover", `${modPath}:Inter`, "--readable"]);
+			expect(hoverInterFail.exitCode).toBe(1);
+			expect(hoverInterFail.stdout).toContain("FAILED: readability gate");
+
+			const hoverAllow = runCli([
+				"hover",
+				`${modPath}:Inter`,
+				"--readable",
+				"--allow",
+				"Base & { extra: string; }",
+			]);
+			expect(hoverAllow.exitCode).toBe(0);
+
+			// 3. eval: inline any-leak without --no-any, separate --readable vs --no-any, --allow, --full, FAILED cue
+			const evalAnyReadable = runCli(["eval", "--readable"], {
+				stdin: "export const leaky = (x: any): any => x;\n",
+			});
+			expect(evalAnyReadable.exitCode).toBe(0);
+			expect(evalAnyReadable.stdout).toContain("[any-leak]");
+
+			const evalAnyNoAny = runCli(["eval", "--no-any"], {
+				stdin: "export const leaky = (x: any): any => x;\n",
+			});
+			expect(evalAnyNoAny.exitCode).toBe(1);
+			expect(evalAnyNoAny.stdout).toContain("FAILED: --no-any gate");
+
+			const evalReadFail = runCli(["eval", "--readable"], {
+				stdin: "interface A { a: string; b: number } export type X = A & { c: string };\n",
+			});
+			expect(evalReadFail.exitCode).toBe(1);
+			expect(evalReadFail.stdout).toContain("FAILED: readability gate");
+
+			const evalReadAllow = runCli(["eval", "--readable", "--allow", "A & { c: string; }"], {
+				stdin: "interface A { a: string; b: number } export type X = A & { c: string };\n",
+			});
+			expect(evalReadAllow.exitCode).toBe(0);
+
+			const evalFullLift = runCli(["eval", "--full"], {
+				stdin: `export type Wide = { ${longFields} };\n`,
+			});
+			expect(evalFullLift.exitCode).toBe(0);
+			expect(evalFullLift.stdout).toContain("f119: string");
+			expect(evalFullLift.stdout).not.toContain("pass --full");
+
+			// 4. --cursor implies --completions on both hover and eval
+			const completionsFile = path.join(fixturesDir, "completions.ts");
+			const hoverCursor = runCli([
+				"hover",
+				`${completionsFile}:3:coffee`,
+				"--cursor",
+				"start",
+			]);
+			expect(hoverCursor.exitCode).toBe(0);
+			expect(hoverCursor.stdout).toContain("coffee");
+			expect(hoverCursor.stdout).toContain("tea");
+
+			const evalCursor = runCli(["eval", "--cursor", "2:15"], {
+				stdin: 'type S = "OPEN" | "CLOSED" | (string & {});\nconst s: S = "";\n',
+			});
+			expect(evalCursor.exitCode).toBe(0);
+			expect(evalCursor.stdout).toContain("OPEN");
+			expect(evalCursor.stdout).toContain("CLOSED");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 25_000);
+
+	test("diff follows barrel re-exports without double-counting and audit JSON preserves source order past 30 symbols", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-barrel-diff-"));
+		const git = (...args: string[]) =>
+			execFileSync("git", args, { cwd: tmpDir, encoding: "utf8" });
+		try {
+			git("init");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test User");
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+						allowImportingTsExtensions: true,
+					},
+					include: ["src/**/*.ts"],
+				}),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "internal.ts"),
+				"export type Foo = string;\nexport type Bar = number;\n",
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "index.ts"),
+				'export { type Foo } from "./internal.ts";\n',
+			);
+			git("add", ".");
+			git("commit", "-m", "init");
+
+			// 1. Editing ONLY barrel src/index.ts to re-export Bar reports Bar as added
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "index.ts"),
+				'export { type Foo, type Bar } from "./internal.ts";\n',
+			);
+			const barrelOnly = runCli(["diff", "HEAD", "--format", "json"], { cwd: tmpDir });
+			expect(barrelOnly.exitCode).toBe(0);
+			const barrelJson = JSON.parse(barrelOnly.stdout) as {
+				changes: Array<{ file: string; name: string; kind: string }>;
+			};
+			expect(barrelJson.changes.some((c) => c.name === "Bar" && c.kind === "added")).toBe(
+				true,
+			);
+
+			// 2. Editing BOTH internal.ts and index.ts reports Foo once on internal.ts (no double-count on index.ts)
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "internal.ts"),
+				"export type Foo = any;\nexport type Bar = number;\n",
+			);
+			const bothDiff = runCli(["diff", "HEAD", "--format", "json"], { cwd: tmpDir });
+			expect(bothDiff.exitCode).toBe(0);
+			const bothJson = JSON.parse(bothDiff.stdout) as {
+				changes: Array<{ file: string; name: string; kind: string }>;
+			};
+			const fooChanges = bothJson.changes.filter((c) => c.name === "Foo");
+			expect(fooChanges).toHaveLength(1);
+			expect(fooChanges[0]!.file).toBe("src/internal.ts");
+
+			// 3. Audit with 35 symbols keeps "source" order in JSON (does NOT flip to "chars" at 31+ symbols)
+			const manyFile = path.join(tmpDir, "src", "many.ts");
+			const lines = Array.from({ length: 35 }, (_, i) => {
+				const pad = Array.from({ length: i + 1 }, (__, j) => `p${j}: string`).join("; ");
+				return `export type T${String(i).padStart(2, "0")} = { ${pad} };`;
+			});
+			fs.writeFileSync(manyFile, `${lines.join("\n")}\n`);
+			const auditJsonRes = runCli(["audit", manyFile, "--format", "json"], { cwd: tmpDir });
+			expect(auditJsonRes.exitCode).toBe(0);
+			const auditParsed = JSON.parse(auditJsonRes.stdout) as {
+				files: Array<{ symbols: Array<{ name: string }> }>;
+			};
+			expect(auditParsed.files[0]!.symbols[0]!.name).toBe("T00");
+			expect(auditParsed.files[0]!.symbols[34]!.name).toBe("T34");
+
+			// Compact mode with --top 5 still sorts largest-first for progressive disclosure
+			const auditCompactRes = runCli(["audit", manyFile, "--top", "5"], { cwd: tmpDir });
+			expect(auditCompactRes.exitCode).toBe(0);
+			expect(auditCompactRes.stdout).toContain("- T34 ");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
+
+	test("createTs6CostSession reuses one Worker across multiple files and terminates on close", async () => {
+		const costFile = path.join(fixturesDir, "type-cost.ts");
+		const session = createTs6CostSession();
+		try {
+			const r1 = await session.measure(costFile, [{ line: 7, column: 13 }], {
+				includeCombined: true,
+				timeoutMs: 10_000,
+			});
+			const r2 = await session.measure(expectTypesFile, [{ line: 13, column: 14 }], {
+				project: path.join(expectTypesDir, "tsconfig.json"),
+				includeCombined: true,
+				timeoutMs: 10_000,
+			});
+			expect(r1.costs[0]!.instantiations).toBeGreaterThan(0);
+			expect(r1.costs[0]!.types).toBeGreaterThan(0);
+			expect(r2.costs[0]!.types).toBeGreaterThan(0);
+			expect(session.workerSpawns()).toBe(1);
+		} finally {
+			session.close();
+		}
 	}, 20_000);
 
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {

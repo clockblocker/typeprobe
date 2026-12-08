@@ -96,13 +96,13 @@ export const auditCommand = Command.make(
 		sort: Flag.Literals("sort", ["source", "name", "cost", "chars", "size"]).pipe(
 			Flag.optional,
 			Flag.withDescription(
-				"Sort order: source, name, cost, chars/size (default: cost with --cost, chars when > --top, else source; issues always first).",
+				"Sort order: source, name, cost, chars/size (default: cost with --cost, else source; compact mode sorts by chars when > --top; issues always first).",
 			),
 		),
 		top: Flag.Int("top").pipe(
 			Flag.withDefault(30),
 			Flag.withDescription(
-				"Max symbols printed per file in compact mode (default 30; 0 = all; JSON always emits all).",
+				"Max symbols printed per file in compact mode (default 30; 0 = all, also expands clean files in >5-file audits; JSON always emits all).",
 			),
 		),
 		sortUnions: Flag.Boolean("sort-unions").pipe(
@@ -111,7 +111,9 @@ export const auditCommand = Command.make(
 		),
 		full: Flag.Boolean("full").pipe(
 			Flag.withDefault(false),
-			Flag.withDescription("Print full untruncated signatures in compact output."),
+			Flag.withDescription(
+				"Print full untruncated signatures and expand clean files in multi-file compact output.",
+			),
 		),
 	},
 	(config) =>
@@ -135,7 +137,6 @@ export const auditCommand = Command.make(
 				maxCheckInstantiations: Option.getOrUndefined(config.maxCheckInstantiations),
 				allow: config.allow,
 				sort: Option.getOrUndefined(config.sort) as AuditSortMode | undefined,
-				top,
 				sortUnions: config.sortUnions,
 				full: true,
 				timeoutMs: resolveTimeoutMs(shared.timeout, DEFAULT_BATCH_TIMEOUT_SECONDS),
@@ -148,6 +149,8 @@ export const auditCommand = Command.make(
 					renderAuditCompact(output, {
 						maxChars: config.full ? 0 : 320,
 						top,
+						full: config.full,
+						explicitSort: Option.isSome(config.sort),
 					}),
 				);
 			}

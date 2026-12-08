@@ -186,7 +186,7 @@ const CLI_PREVIEWS: readonly CliPreview[] = [
 		id: "diff",
 		name: "diff",
 		desc: "Semantic diff of exported type surfaces against a git ref in memory via TS7 virtual FS — zero repo mutations.",
-		cmd: "typeprobe diff HEAD --fail-on-regressions --no-any",
+		cmd: "typeprobe diff HEAD --fail-on-regressions",
 		lines: [
 			'<span class="o-head"># Type Surface Diff vs HEAD (1 files | +0 -0 ~1 | 1 regression)</span>',
 			'<span class="o-warn">~</span> src/api.ts:12 <span class="o-head">createClient</span> <span class="o-dim">(function)</span> <span class="o-bad">[REGRESSION]</span>',

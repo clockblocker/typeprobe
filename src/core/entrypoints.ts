@@ -4,7 +4,7 @@ import { FileNotFoundError } from "../errors.ts";
 import { nameDistance } from "./candidates.ts";
 
 const TS_EXT_RE = /\.[cm]?tsx?$/i;
-const DTS_EXT_RE = /\.d\.[cm]?ts$/i;
+export const DTS_EXT_RE = /\.d\.[cm]?ts$/i;
 const DIST_PATH_RE = /(?:^|\/)(?:dist|build|out)(?:\/|$)/i;
 const SOURCE_OR_DTS_RE = /\.[cm]?[jt]sx?$/i;
 const TEST_FILE_RE =
@@ -258,7 +258,7 @@ export function resolveAuditInputs(
 			const glob = new Bun.Glob(input);
 			let matched = 0;
 			for (const rel of glob.scanSync({ cwd, onlyFiles: true })) {
-				if (TS_EXT_RE.test(rel) && !rel.endsWith(".d.ts")) {
+				if (TS_EXT_RE.test(rel) && !DTS_EXT_RE.test(rel)) {
 					addFile(path.resolve(cwd, rel));
 					matched++;
 				}
@@ -415,7 +415,7 @@ function scanTsFiles(rootDir: string): string[] {
 			} else if (
 				entry.isFile() &&
 				TS_EXT_RE.test(entry.name) &&
-				!entry.name.endsWith(".d.ts") &&
+				!DTS_EXT_RE.test(entry.name) &&
 				!TEST_FILE_RE.test(full)
 			) {
 				results.push(full);

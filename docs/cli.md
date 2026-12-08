@@ -35,15 +35,15 @@ typeprobe audit package.json --readable --format json
 
 ### Smart Defaults
 
-- **Progressive disclosure (`--top 30`)**: compact output shows up to 30 symbols per file, followed by `… and N more symbols (pass --top 0 for all)`. Pass `--top 0` for all symbols; `--format json` always emits every symbol.
-- **Issues always float first**: symbols with readability issues appear at the top regardless of `--sort`.
-- **Auto sort & tie-breaking**: omitting `--sort` picks `cost` when `--cost` or any budget flag is active, `chars` when symbol count exceeds `--top`, and `source` otherwise. Under `--sort cost`, ties break by `chars` descending, `nodes` descending, then `name`.
+- **Progressive disclosure (`--top 30`) & multi-file collapsing**: compact output shows up to 30 symbols per file, followed by `… and N more symbols (pass --top 0 for all)`. In multi-file audits (`> 5` files), compact output sorts files worst-first (issues, surface cost, max chars) and collapses clean (`0`-issue) files to 1-line summary headers unless `--full` or `--top 0` is passed. `--format json` always emits every file and symbol.
+- **Issues always float first**: symbols with readability or `any-leak` issues appear at the top regardless of `--sort`.
+- **Auto sort & tie-breaking**: omitting `--sort` picks `cost` when `--cost` or any budget flag is active, and `source` otherwise (in compact mode, files exceeding `--top` auto-sort by `chars` descending so the biggest types surface first, while `--format json` and programmatic `Typeprobe.audit()` always keep deterministic `source` order). Under `--sort cost`, ties break by `chars` descending, `nodes` descending, then `name`.
 - **Inline size & depth metrics**: every compact symbol line shows printed chars and nesting depth — e.g. `[1 inst, 37 types | 1,356c, d3]` with `--cost`, or `[1,356c, d3]` without.
-- **Readability always visible**: readability issues print on every run (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`, and `any-leak` with `--no-any`; exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError` / `Data.Error` outer wrappers with strict validation). Passing `--readable`, `--no-any`, or `--max-*` turns them into exit-`1` gates.
+- **Readability & `any-leak` always visible**: readability issues (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`) and `any-leak` print on every run (exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError` / `Data.Error` outer wrappers with strict validation). Passing `--readable`, `--no-any`, or `--max-*` turns each category into an independent exit-`1` gate.
 - **Compact grouped & capped violation walls**: in compact text mode, repeated issues collapse with `(×N)`, huge type excerpts cap at 140 chars, and output limits to 5 inline issues per symbol and 15 gate violations — keeping worst-case dumps (e.g., 548 issues / 1.35 MB) scannable in one screen while `--format json` stays lossless.
 - **Barrel re-exports & `export type` filtering**: auditing a barrel or `package.json` entrypoint (`typeprobe audit .`) follows `export { ... } from`, `export * from`, and `export * as Ns from` chains with cycle protection and deduplication. Re-exports written with `export type { Foo } from ...` filter out unexported value facets of merged value+type symbols (`const Foo` + `type Foo`).
 - **Conditional `package.json` `exports` (source-over-`dist/*.d.ts` dedup)**: passing a directory or `package.json` picks **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions (`source`, `bun`, `convex`, `development`, `import`, `default`) over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source file exists).
-- **`surface` vs `check` cost**: with `--cost`, each file header prints `surface: X inst, Y types` (combined exported signature cost) alongside `check: A inst, B types` (fresh-checker body diagnostics cost across all statements and initializers).
+- **`surface` vs `check` cost**: with `--cost`, a single shared TS6 worker runs across all audited files and each file header prints `surface: X inst, Y types` (combined exported signature cost) alongside `check: A inst, B types` (fresh-checker body diagnostics cost across all statements and initializers).
 
 ### Flags
 
@@ -63,9 +63,9 @@ typeprobe audit package.json --readable --format json
 | `--max-check-instantiations <N>` | — | Gate: fail if checking a file's implementation bodies exceeds `N` instantiations (enables `--cost`). |
 | `--allow <fragment>` | `[]` | Repeatable exact printed fragment to allowlist in readability checks. |
 | `--sort <mode>` | auto | One of `source`, `name`, `cost`, `chars`, or `size` (`size` aliases `chars`). |
-| `--top <N>` | `30` | Max symbols per file in compact output (`0` = all). |
+| `--top <N>` | `30` | Max symbols per file in compact output (`0` = all; also expands clean files in `> 5`-file audits). |
 | `--sort-unions` | `false` | Sort union members deterministically (`null`, `undefined` last). |
-| `--full` | `false` | Disable per-line signature truncation (`320` chars) in compact output. |
+| `--full` | `false` | Disable per-line signature truncation (`320` chars) and expand clean files in multi-file compact output. |
 
 ---
 
@@ -73,11 +73,11 @@ typeprobe audit package.json --readable --format json
 
 **When to use it:** Check a PR or local branch for exported type drift, new readability regressions, or new `any` leaks before committing.
 
-Computes a semantic diff of exported type surfaces between a git base ref (default `HEAD`) and the current working tree. Base files are loaded in memory via TS7's virtual FS overlay, leaving your working tree and git index untouched.
+Computes a semantic diff of exported type surfaces (including barrel re-exports with deduplication across changed files) between a git base ref (default `HEAD`) and the current working tree. Base files are loaded in memory via TS7's virtual FS overlay, leaving your working tree and git index untouched. Readability regressions and `any-leak` issues are always reported in `newIssues`/`resolvedIssues`.
 
 ```bash
 typeprobe diff HEAD --fail-on-regressions
-typeprobe diff origin/main --fail-on-regressions --no-any
+typeprobe diff origin/main --fail-on-regressions --full
 typeprobe diff HEAD~1 --files src/api.ts --files src/schema.ts --format json
 ```
 
@@ -88,8 +88,9 @@ typeprobe diff HEAD~1 --files src/api.ts --files src/schema.ts --format json
 | `[base-ref]` | `HEAD` | Git ref to compare the working tree against. |
 | `--files <path>` | all changed `.ts`/`.tsx` | Repeatable filter limiting which changed modules are diffed. |
 | `--fail-on-regressions` | `false` | Exit `1` if any added or modified export introduces new readability issues or new `any` leaks. |
-| `--no-any` | `false` | Include `any-leak` checks inside readability issue lists. |
 | `--allow <fragment>` | `[]` | Repeatable exact printed fragment to ignore in readability checks. |
+| `--full` | `false` | Print full untruncated before/after signatures in compact output (sets `--max-chars 0` unless `--max-chars` is specified). |
+| `--max-chars <N>` | `600` | Cap printed before/after signatures in compact output (`0` = unlimited; truncated lines append `… (N chars; pass --full)`; JSON is never truncated). |
 
 ---
 
@@ -123,12 +124,14 @@ Windows drive paths (`C:\repo\src\api.ts:42:result`) parse cleanly without colli
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--completions` | `false` | Query TS7 LSP completion entries at each target cursor instead of hover signature. |
-| `--cursor <pos>` | `end` (for `:text`) | With `--completions`: `"end"`, `"start"`, or a 0-based character offset inside matched `<file>:<line>:<text>`. |
-| `--contains <names>` | `[]` | With `--completions`: assert completion names are present (comma-separated or repeatable); exits `1` if any are missing. |
+| `--completions` | `false` | Query TS7 LSP completion entries at each target cursor instead of hover signature (also implied by `--cursor` or `--contains`). |
+| `--cursor <pos>` | `end` (for `:text`) | Implies `--completions`: `"end"`, `"start"`, or a 0-based character offset inside matched `<file>:<line>:<text>`. |
+| `--contains <names>` | `[]` | Implies `--completions`: assert completion names are present (comma-separated or repeatable); exits `1` if any are missing. |
 | `--limit <N>` | `50` | With `--completions`: max completions printed in compact output (`0` = all; JSON always emits all). |
-| `--full` | `false` | Disable TypeScript type truncation (`... N more ...`). |
-| `--readable` | `false` | Gate: exit `1` if any target has readability issues (issues always print). |
+| `--full` | `false` | Lift compact output truncation (sets `--max-chars 0` unless `--max-chars` is specified) and expand all overloads. TS7 always runs untruncated so JSON and readability checks never miss nested issues. |
+| `--readable` | `false` | Gate: exit `1` if any target has readability issues (`utility-type`, `object-intersection`, `truncation`; issues and `any-leak` always print). |
+| `--no-any` | `false` | Gate: exit `1` if any target leaks `any`. |
+| `--allow <fragment>` | `[]` | Repeatable exact printed fragment to allowlist in readability checks. |
 | `--cost` | `false` | Include deterministic per-target `{ instantiations, types }` via lazy TS6 checker. |
 | `-d, --docs` | `false` | Include JSDoc/TSDoc documentation comments. |
 | `--sort-unions` | `false` | Sort union members deterministically (`null`, `undefined` last). |
@@ -140,7 +143,7 @@ Windows drive paths (`C:\repo\src\api.ts:42:result`) parse cleanly without colli
 
 **When to use it:** Look up exported signatures of an installed npm package (`effect/Schema`), workspace package, or local file without grepping `node_modules/**/*.d.ts`.
 
-Resolves modules through TS7 using your project's `tsconfig.json` and `package.json` `exports`.
+Resolves modules through TS7 using your project's `tsconfig.json` and `package.json` `exports`. Installed package probes run in an **isolated single-file virtual tsconfig** (inheriting `compilerOptions`, `paths`, `customConditions`, and `node_modules` without loading unrelated local `tsconfig.include` files); local file targets use the full project session.
 
 ```bash
 # Listing mode (1 line per export, default limit 40)
@@ -163,8 +166,8 @@ typeprobe api ./packages/my-lib
 
 - **Full AST headers**: symbol drill-down prints full `<TypeParams>` and `extends` / `implements` heritage clauses plus `.d.ts`/`.ts` `file:line` source locations.
 - **Merged symbols**: declarations sharing a name (such as `Struct` as `function + interface + namespace`) display every facet together.
-- **Own members by default**: interfaces and classes list only their own declared members unless `--inherited` is passed, hiding noise from mixins like `Pipeable`.
-- **Overload collapsing**: methods with more than 3 overloads (e.g. `Codec.pipe`) collapse automatically until you request `--full`.
+- **Own members by default (with safe context caps)**: interfaces and classes list only their own declared members unless `--inherited` is passed, hiding noise from mixins like `Pipeable`. Listing mode caps at `16` members / `360` chars; targeted symbols cap at `40` members / `4000` chars (with `--grep <re>` or `--full` hints) so probing giant types like `Checker` never floods context.
+- **Overload collapsing**: functions and methods with more than 3 overloads (e.g. `pipe`, `Codec.pipe`) collapse automatically until you target them with `--full`.
 - **Actionable subpath hints**: targeting a package directory lists its `package.json` `exports` subpaths; mistyping a subpath suggests the closest export entry.
 
 ### Flags
@@ -172,9 +175,10 @@ typeprobe api ./packages/my-lib
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-g, --grep <pattern>` | — | Filter export names (listing mode) or members (when symbol names are given) by case-insensitive regex or substring. |
-| `-n, --limit <N>` | `40` | Max exports printed in listing mode (`0` = all). |
-| `--inherited` | `false` | Include inherited interface/class members. |
-| `--full` | `false` | Disable listing truncation; expand all overloads on dotted member drill-down. |
+| `-n, --limit <N>` | `40` (`50` namespace) | Max exports returned in listing/namespace mode (`0` = all; applies to both compact and JSON). |
+| `--inherited` | `false` | Include inherited interface/class members (capped at `20` listing / `40` targeted; unlimited under `--full`). |
+| `--full` | `false` | Disable signature, member, and overload truncation (use `--limit 0` to list all exports). |
+| `--max-chars <N>` | `360` listing / `4000` targeted | Cap printed signature length per export in compact mode (`0` = unlimited; JSON is never truncated). |
 | `-d, --docs` | `false` | Include JSDoc/TSDoc comments. |
 
 ---
@@ -209,7 +213,7 @@ EOF
 
 ```bash
 # Fast single-file repro against a huge monorepo package (isolated by default — inherits compilerOptions/paths without loading tsconfig.include)
-typeprobe eval --timeout 15 -p packages/app/tsconfig.json --cost --no-any <<'EOF'
+typeprobe eval -p packages/app/tsconfig.json --cost --no-any <<'EOF'
 import type { Widget } from "@lib/types";
 export type Check = Widget["id"];
 EOF
@@ -245,13 +249,14 @@ typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 | `--full-project` | `false` | Load all files matched by `tsconfig.include` instead of the default fast single-file isolated mode. Use when a snippet depends on unimported project-local ambient `.d.ts` files or module augmentations. |
 | `--isolated` | `true` | Fast single-file project inheriting `-p tsconfig` `compilerOptions`, `extends`, `paths`, `customConditions`, and `node_modules` without loading `tsconfig.include` files (default on; pass `--full-project` or `--no-isolated` to disable). |
 | `--cost` | `false` | Measure per-symbol, `surface`, and `check` body instantiations via lazy TS6 checker. |
-| `--readable` | `false` | Gate: exit `1` if any inferred snippet type has readability issues. |
+| `--readable` | `false` | Gate: exit `1` if any inferred snippet type has readability issues (`utility-type`, `object-intersection`, `truncation`; issues and `any-leak` always print). |
 | `--no-any` | `false` | Gate: exit `1` if any inferred snippet type leaks `any`. |
-| `--full` | `true` (always on) | Accepted for CLI symmetry (`eval` always disables TS type truncation; use `--max-chars` to cap compact printing). |
+| `--allow <fragment>` | `[]` | Repeatable exact printed fragment to allowlist in readability checks. |
+| `--full` | `false` | Print full untruncated signatures in compact output (sets `--max-chars 0` unless `--max-chars` is specified). TS7 always runs untruncated. |
 | `--sort-unions` | `false` | Sort union members deterministically (`null`, `undefined` last). |
 | `--max-chars <N>` | `4000` | Cap printed type length in compact output (`0` = unlimited; JSON is never truncated). |
-| `--completions` | `false` | Query TS7 completions at `/*\|*/` in the snippet (or `--cursor`); auto-enabled when `/*\|*/` or `--contains` is used. |
-| `--cursor <line>:<col>` | — | With `--completions`: explicit 1-based `<line>:<col>` cursor position in the snippet. |
+| `--completions` | `false` | Query TS7 completions at `/*\|*/` in the snippet (or `--cursor`); auto-enabled when `/*\|*/`, `--cursor`, or `--contains` is used. |
+| `--cursor <line>:<col>` | — | Implies `--completions`: explicit 1-based `<line>:<col>` cursor position in the snippet. |
 | `--contains <names>` | `[]` | With `--completions`: assert completion names are present (comma-separated or repeatable); exits `1` if missing. |
 | `--limit <N>` | `50` | With `--completions`: max completions printed in compact output (`0` = all; JSON always emits all). |
 
@@ -271,7 +276,7 @@ Put just those 3 lines into `AGENTS.md` so coding agents use `api`, `eval`, `aud
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --timeout 15 --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
 - Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```

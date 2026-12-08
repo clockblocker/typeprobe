@@ -46,6 +46,7 @@ const OVERLOAD_PREVIEW_COUNT = 2;
 export interface FormatApiExportOptions {
 	readonly displayName?: string;
 	readonly full: boolean;
+	readonly targeted?: boolean;
 	readonly includeDocs: boolean;
 	readonly inherited: boolean;
 	readonly expandAllOverloads: boolean;
@@ -254,7 +255,7 @@ function formatOwnInterfaceMembers(
 	}
 	if (options.maxMembers > 0 && rendered.length > options.maxMembers) {
 		const head = rendered.slice(0, options.maxMembers);
-		head.push(`... ${rendered.length - options.maxMembers} more ...`);
+		head.push(`... ${rendered.length - options.maxMembers} more; pass --grep <re> or --full`);
 		return `{ ${head.join("; ")} }`;
 	}
 	return `{ ${rendered.join("; ")} }`;
@@ -426,7 +427,7 @@ function formatOwnClassMembers(
 	}
 	if (options.maxMembers > 0 && rendered.length > options.maxMembers) {
 		const head = rendered.slice(0, options.maxMembers);
-		head.push(`... ${rendered.length - options.maxMembers} more ...`);
+		head.push(`... ${rendered.length - options.maxMembers} more; pass --grep <re> or --full`);
 		return ` { ${head.join("; ")} }`;
 	}
 	return ` { ${rendered.join("; ")} }`;
@@ -522,7 +523,7 @@ async function formatInheritedMembers(
 		return `{ ${filtered.join("; ")}; /* ${matchingProps.length}/${total} members matching /${options.memberGrep}/ */ }`;
 	}
 	if (matchingProps.length > limit) {
-		members.push(`... ${matchingProps.length - limit} more ...`);
+		members.push(`... ${matchingProps.length - limit} more; pass --grep <re> or --full`);
 	}
 	return members.length === 0 ? "{}" : `{ ${members.join("; ")} }`;
 }
@@ -634,14 +635,21 @@ export async function formatApiExport(
 	// 2. Interface facet (exact AST <TypeParams> + extends + own members by default)
 	let interfaceSignature: string | undefined;
 	if (hasInterface) {
-		const maxMembers = options.full || options.memberGrep ? 0 : 16;
+		const maxMembers = options.full || options.memberGrep ? 0 : options.targeted ? 40 : 16;
+		const inheritedMaxProps = options.full
+			? 0
+			: options.memberGrep
+				? 200
+				: options.targeted
+					? 40
+					: 20;
 		if (ifaceDecls.length > 0) {
 			const header = formatAstInterfaceHeader(shortName, ifaceDecls);
 			if (options.inherited) {
 				const declType = await checker.getDeclaredTypeOfSymbol(resolved);
 				const body = !declType.isErrorType()
 					? await formatInheritedMembers(project, declType, flags, {
-							maxProps: options.full || options.memberGrep ? 200 : 20,
+							maxProps: inheritedMaxProps,
 							expandAllOverloads: options.expandAllOverloads,
 							memberGrep: options.memberGrep,
 						})
@@ -663,7 +671,13 @@ export async function formatApiExport(
 			const declType = await checker.getDeclaredTypeOfSymbol(resolved);
 			if (!declType.isErrorType()) {
 				const body = await formatInheritedMembers(project, declType, flags, {
-					maxProps: options.full || options.memberGrep ? 200 : 16,
+					maxProps: options.full
+						? 0
+						: options.memberGrep
+							? 200
+							: options.targeted
+								? 40
+								: 16,
 					expandAllOverloads: options.expandAllOverloads,
 					memberGrep: options.memberGrep,
 				});
@@ -686,14 +700,20 @@ export async function formatApiExport(
 			);
 			if (options.inherited && declType && !declType.isErrorType()) {
 				const body = await formatInheritedMembers(project, declType, flags, {
-					maxProps: options.full || options.memberGrep ? 200 : 20,
+					maxProps: options.full
+						? 0
+						: options.memberGrep
+							? 200
+							: options.targeted
+								? 40
+								: 20,
 					expandAllOverloads: options.expandAllOverloads,
 					memberGrep: options.memberGrep,
 				});
 				classSignature = `${header} ${body}`;
 			} else {
 				const body = formatOwnClassMembers(classDecl, {
-					maxMembers: options.full || options.memberGrep ? 0 : 16,
+					maxMembers: options.full || options.memberGrep ? 0 : options.targeted ? 40 : 16,
 					expandAllOverloads: options.expandAllOverloads,
 					memberGrep: options.memberGrep,
 				});
@@ -766,7 +786,8 @@ export async function formatApiExport(
 				? allSorted.filter((e) => makeGrepMatcher(options.memberGrep!)(e.name))
 				: allSorted;
 			namespaceMembers = filtered.map((e) => e.name);
-			const previewCount = options.full || options.memberGrep ? filtered.length : 10;
+			const previewCount =
+				options.full || options.memberGrep ? filtered.length : options.targeted ? 20 : 10;
 			const previewItems = filtered.slice(0, previewCount).map((e) => {
 				const k = shortExportKind(e.flags);
 				return k ? `${k} ${e.name}` : e.name;

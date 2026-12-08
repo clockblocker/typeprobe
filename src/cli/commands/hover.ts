@@ -69,12 +69,24 @@ export const hoverCommand = Command.make(
 		),
 		full: Flag.Boolean("full").pipe(
 			Flag.withDefault(false),
-			Flag.withDescription("Disable TypeScript type truncation (`... N more ...`)."),
+			Flag.withDescription(
+				"Print full untruncated signatures in compact output (sets --max-chars 0 unless --max-chars is specified) and expand all overloads.",
+			),
 		),
 		readable: Flag.Boolean("readable").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Gate: exit 1 if any hovered type has readability issues (readability issues and metrics are always reported).",
+				"Gate: exit 1 if any hovered type has readability issues (utility-type, object-intersection, truncation; issues and metrics are always reported).",
+			),
+		),
+		noAny: Flag.Boolean("no-any").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription("Gate: exit 1 if any hovered type leaks `any`."),
+		),
+		allow: Flag.String("allow").pipe(
+			Flag.atLeast(0),
+			Flag.withDescription(
+				"Repeatable exact printed fragment to allowlist in readability checks.",
 			),
 		),
 		cost: Flag.Boolean("cost").pipe(
@@ -93,9 +105,9 @@ export const hoverCommand = Command.make(
 			Flag.withDescription("Sort union members deterministically (null, undefined last)."),
 		),
 		maxChars: Flag.Int("max-chars").pipe(
-			Flag.withDefault(DEFAULT_MAX_CHARS),
+			Flag.optional,
 			Flag.withDescription(
-				"Cap printed type text in compact output (0 = unlimited; JSON is never truncated).",
+				"Cap printed type text in compact output (default 4000; 0 = unlimited; JSON is never truncated).",
 			),
 		),
 	},
@@ -106,7 +118,8 @@ export const hoverCommand = Command.make(
 
 			const timeoutMs = resolveTimeoutMs(shared.timeout, DEFAULT_FAST_TIMEOUT_SECONDS);
 			const expectedContains = parseContainsFlags(config.contains);
-			const wantsCompletions = config.completions || expectedContains.length > 0;
+			const wantsCompletions =
+				config.completions || expectedContains.length > 0 || Option.isSome(config.cursor);
 			if (wantsCompletions) {
 				const cursor = yield* Effect.try({
 					try: () => parseCompletionCursor(Option.getOrUndefined(config.cursor)),
@@ -138,28 +151,65 @@ export const hoverCommand = Command.make(
 
 			const output = yield* tp.hover(config.targets, {
 				project: shared.project,
-				full: config.full,
+				full: true,
 				includeDocs: config.docs,
 				sortUnions: config.sortUnions,
 				readable: config.readable,
+				noAny: config.noAny,
+				allow: config.allow,
 				includeCost: config.cost,
-				includeMetrics: true,
 				timeoutMs,
 			});
+
+			const readabilityIssueCount = output.results.reduce(
+				(sum, r) =>
+					sum +
+					(r.issues?.filter(
+						(i) =>
+							i.rule === "utility-type" ||
+							i.rule === "object-intersection" ||
+							i.rule === "truncation",
+					).length ?? 0),
+				0,
+			);
+			const anyLeakCount = output.results.reduce(
+				(sum, r) => sum + (r.issues?.filter((i) => i.rule === "any-leak").length ?? 0),
+				0,
+			);
+			const gateFailures: string[] = [];
+			if (config.readable && readabilityIssueCount > 0) {
+				gateFailures.push(
+					`readability gate (${readabilityIssueCount} issue${readabilityIssueCount === 1 ? "" : "s"})`,
+				);
+			}
+			if (config.noAny && anyLeakCount > 0) {
+				gateFailures.push(
+					`--no-any gate (${anyLeakCount} leak${anyLeakCount === 1 ? "" : "s"})`,
+				);
+			}
+
+			const explicitMaxChars = Option.getOrUndefined(config.maxChars);
+			const maxChars =
+				explicitMaxChars !== undefined
+					? Math.max(0, explicitMaxChars)
+					: config.full
+						? 0
+						: DEFAULT_MAX_CHARS;
 
 			if (shared.format === "json") {
 				yield* emitStdout(encodeJson(HoverOutputSchema, output));
 			} else {
 				yield* emitStdout(
 					renderHoverCompact(output, {
-						maxChars: Math.max(0, config.maxChars),
+						maxChars,
 						full: config.full,
 						showOkReadability: config.readable,
+						gateFailures,
 					}),
 				);
 			}
 
-			if (config.readable && output.results.some((r) => (r.issues?.length ?? 0) > 0)) {
+			if (gateFailures.length > 0) {
 				yield* Effect.sync(() => {
 					process.exitCode = 1;
 				});

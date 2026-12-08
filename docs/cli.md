@@ -38,9 +38,10 @@ typeprobe audit package.json --readable --format json
 - **Issues always float first**: symbols with readability issues appear at the top regardless of `--sort`.
 - **Auto sort & tie-breaking**: omitting `--sort` picks `cost` when `--cost` or any budget flag is active, `chars` when symbol count exceeds `--top`, and `source` otherwise. Under `--sort cost`, ties break by `chars` descending, `nodes` descending, then `name`.
 - **Inline size & depth metrics**: every compact symbol line shows printed chars and nesting depth — e.g. `[1 inst, 37 types | 1,356c, d3]` with `--cost`, or `[1,356c, d3]` without.
-- **Readability always visible**: readability issues print on every run (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`, and `any-leak` with `--no-any`; exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError`). Passing `--readable`, `--no-any`, or `--max-*` turns them into exit-`1` gates.
-- **Barrel re-exports**: auditing a barrel or `package.json` entrypoint (`typeprobe audit .`) follows `export { ... } from`, `export * from`, and `export * as Ns from` chains with cycle protection and deduplication.
-- **Conditional `package.json` `exports`**: passing a directory or `package.json` resolves every TypeScript entrypoint across conditional export maps (`convex`, `bun`, `types`, `default`).
+- **Readability always visible**: readability issues print on every run (`utility-type` for unresolved `Omit/Pick/Partial/Readonly/...`, `object-intersection` for object `&`, `truncation` for `...`, and `any-leak` with `--no-any`; exempts `string & {}`, `Readonly<Record<K, V>>`, and Effect `Data.TaggedError` / `Data.Error` outer wrappers with strict validation). Passing `--readable`, `--no-any`, or `--max-*` turns them into exit-`1` gates.
+- **Compact grouped & capped violation walls**: in compact text mode, repeated issues collapse with `(×N)`, huge type excerpts cap at 140 chars, and output limits to 5 inline issues per symbol and 15 gate violations — keeping worst-case dumps (e.g., 548 issues / 1.35 MB) scannable in one screen while `--format json` stays lossless.
+- **Barrel re-exports & `export type` filtering**: auditing a barrel or `package.json` entrypoint (`typeprobe audit .`) follows `export { ... } from`, `export * from`, and `export * as Ns from` chains with cycle protection and deduplication. Re-exports written with `export type { Foo } from ...` filter out unexported value facets of merged value+type symbols (`const Foo` + `type Foo`).
+- **Conditional `package.json` `exports` (source-over-`dist/*.d.ts` dedup)**: passing a directory or `package.json` picks **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions (`source`, `bun`, `convex`, `development`, `import`, `default`) over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source file exists).
 - **`surface` vs `check` cost**: with `--cost`, each file header prints `surface: X inst, Y types` (combined exported signature cost) alongside `check: A inst, B types` (fresh-checker body diagnostics cost across all statements and initializers).
 
 ### Flags
@@ -206,15 +207,22 @@ EOF
 ```
 
 ```bash
-# Inline argument or existing file
-typeprobe eval 'export const x = [1, 2] as const'
-typeprobe eval --file ./snippet.ts -p tsconfig.json
+# A/B-benchmark two candidate type designs before editing source or codegen
+typeprobe eval -p tsconfig.json --cost --no-any <<'EOF'
+import * as S from "effect/Schema";
+interface Issue { readonly id: string; readonly state: "OPEN" | "CLOSED" }
+export const Raw = S.Struct({ id: S.String, state: S.Literals(["OPEN", "CLOSED"]) });
+export const Annotated: S.Decoder<Issue> = Raw;
+EOF
 
-# Inline cursor completions via /*|*/ marker (no fixture file needed)
+# Inline cursor completions via /*|*/ marker (zero fixture files)
 typeprobe eval --completions --contains OPEN,CLOSED <<'EOF'
 import type { IssueState } from "./src/types.ts";
 const state: IssueState = "/*|*/";
 EOF
+
+# Evaluate an existing scratch file against the target project's tsconfig.json
+typeprobe eval --file ./snippet.ts -p tsconfig.json --cost --no-any
 ```
 
 ### Flags
@@ -227,7 +235,7 @@ EOF
 | `--cost` | `false` | Measure per-symbol, `surface`, and `check` body instantiations via lazy TS6 checker. |
 | `--readable` | `false` | Gate: exit `1` if any inferred snippet type has readability issues. |
 | `--no-any` | `false` | Gate: exit `1` if any inferred snippet type leaks `any`. |
-| `--full` | `false` | Disable TypeScript type truncation. |
+| `--full` | `true` (always on) | Accepted for CLI symmetry (`eval` always disables TS type truncation; use `--max-chars` to cap compact printing). |
 | `--sort-unions` | `false` | Sort union members deterministically (`null`, `undefined` last). |
 | `--max-chars <N>` | `4000` | Cap printed type length in compact output (`0` = unlimited; JSON is never truncated). |
 | `--completions` | `false` | Query TS7 completions at `/*\|*/` in the snippet (or `--cursor`); auto-enabled when `/*\|*/` or `--contains` is used. |
@@ -244,5 +252,14 @@ EOF
 | Invocation | Output |
 | --- | --- |
 | `typeprobe guide` | Intent-driven 6-command cheat sheet, **Type-Craft & Stopping Rules**, and `typeprobe/testing` summary. |
-| `typeprobe guide --testing` | Copy-paste `bun:test` example and exact `typeprobe/testing` option shapes. |
+| `typeprobe guide --testing` | Copy-paste `bun:test` example, Portability Rule, and exact `typeprobe/testing` option & result shapes. |
 | `typeprobe guide --agents-md` | 3-line drop-in `AGENTS.md` snippet for coding agents. |
+
+Put just those 3 lines into `AGENTS.md` so coding agents use `api`, `eval`, `audit`, and `diff` by default and call `typeprobe guide` on demand when they need exact flags:
+
+```markdown
+## TypeScript Inspection (`typeprobe`)
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files.
+- Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
+- Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
+```

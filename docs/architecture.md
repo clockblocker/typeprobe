@@ -25,7 +25,7 @@
 
 Type printing, hovers, symbol resolution, cursor completions, package API lookup, snippet diagnostics, and readability scanning all run directly on **TypeScript 7+ (`typescript@^7.0.2`)**:
 
-- **`typescript/unstable/async`**: talks to the native Go TS7 compiler process over its built-in async API — no external LSP wrapper or TS5/TS6 compatibility layer.
+- **`typescript/unstable/async`**: talks to the native Go TS7 compiler process over its built-in async API — no external LSP wrapper or TS5/TS6 compatibility layer. `typeprobe/testing` reuses one shared, idle-`unref()`'d TS7 session per test process so tests stay fast without synchronous worker-thread (`Atomics.wait`) hacks.
 - **`typescript/unstable/ast` & `typescript/unstable/ast/scanner`**: parses declarations, extracts `<TypeParams>` and `extends`/`implements` clauses for `api`, scans fuzzy symbol candidates while skipping comments and strings, and tokenizes printed types for `typeReadabilityIssues` and `sortUnionMembers` (splitting `>>`, `>>>`, and `>=` so nested generic depth balances accurately).
 - **`typescript/unstable/fs` (3-state Virtual FS Overlays)**: `API({ tsserverPath, cwd, fs })` supports in-memory file overlays where `readFile` returns a string (override), `null` (deleted), or `undefined` (fall through to disk). Three commands rely on this with zero disk writes:
   1. **`diff`**: overlays `git show <base-ref>:<file>` onto the same `tsconfig.json` without checking out files or modifying the working tree.
@@ -36,11 +36,12 @@ Type printing, hovers, symbol resolution, cursor completions, package API lookup
 
 `src/core/ts7-exe.ts` resolves the TS7 binary in strict priority order so project-specific compiler patches and workspace conditions match `tsc`:
 
-1. **`TYPEPROBE_TS_EXE`** environment variable override.
-2. **Target project's own `node_modules/typescript`** (or `@typescript/native-preview`), walking up from the project directory — automatically picks up `@effect/tsgo`-patched TS7 binaries and workspace-hoisted installs.
-3. **Co-located `typeprobe-tsgo`** binary next to `typeprobe(.exe)`.
-4. **`tsgo`** on `PATH`.
-5. **Bundled TS7 fallback** path captured at build time.
+1. **`TYPEPROBE_TS_EXE`** environment variable override (`source: "env"`).
+2. **Target project's own `node_modules/typescript`** (or `@typescript/native-preview`), walking up from the project directory — automatically picks up `@effect/tsgo`-patched TS7 binaries and workspace-hoisted installs (`source: "project"`).
+3. **Co-located binary** next to `process.execPath` — checks `typeprobe-tsgo`, `tsgo`, `tsc`, and `lib/tsc` (`source: "colocated"`).
+4. **Running-from-source `import.meta.url` `node_modules`** (outside `/$bunfs`) — walks ancestors of the source checkout when running directly under Bun (`source: "bundled"`).
+5. **`tsgo`** found on `PATH` (`source: "path"`).
+6. **Build-time fallback** path captured at compile time, or `process.cwd()` `node_modules` (`source: "bundled"`).
 
 The resolved binary and source (`env`, `project`, `colocated`, `path`, `bundled`) are cached per directory and emitted under `compiler` in every `--format json` payload.
 

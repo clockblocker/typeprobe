@@ -49,16 +49,26 @@ export const RepoMetaSchema: Schema.Decoder<RepoMeta> = Schema.Struct({
 
 **Why it works:** The explicit annotation terminates recursive inference at the module boundary, keeping `.d.ts` output tiny and collapsing downstream `surface` instantiations.
 
-### 3. Open Literal Unions: `"a" | "b" | (string & {})` + `inferredCompletions`
+### 3. Open Literal Unions: `"a" | "b" | (string & {})` + Completion Locks
 
 **Problem:** A union like `"open" | "closed" | string` widens immediately to `string`, erasing editor autocomplete. Workarounds built on `Exclude` compile cleanly while breaking silently.
 
-**Pattern:** Intersect `string` with `{}` and lock editor autocomplete with `inferredCompletions`:
+**Pattern:** Intersect `string` with `{}` and lock editor autocomplete. Start with the zero-dependency CLI check (works in any repo, zero fixture files):
 
 ```ts
 // Preserves autocomplete for "open" and "closed" while accepting any string
 export type IssueState = "open" | "closed" | (string & {});
 ```
+
+```bash
+# Zero-dependency CLI check (works on any repo via /*|*/ marker or hover <file>:<line>:<col>)
+typeprobe eval --completions --contains open,closed <<'EOF'
+import type { IssueState } from "./src/types.ts";
+const state: IssueState = "/*|*/";
+EOF
+```
+
+In repos that already depend on `typeprobe`, you can also lock it inside `bun:test` with `inferredCompletions`:
 
 ```ts
 const suggestions = await inferredCompletions(fixture, {
@@ -69,13 +79,13 @@ expect(suggestions).toContain("open");
 expect(suggestions).toContain("closed");
 ```
 
-**Why it works:** `string & {}` prevents TypeScript from absorbing the string literals into `string` during type reduction, while remaining assignable from any `string`. Avoid `Exclude` here: `Exclude<IssueState, string & {}>` distributes over the union and collapses to `never` (every literal extends `string & {}`), while `Exclude<string, "open">` simplifies straight back to `string`. Because `tsc --noEmit` cannot tell whether autocomplete survived a refactor, `inferredCompletions` guards the actual cursor output.
+**Why it works:** `string & {}` prevents TypeScript from absorbing the string literals into `string` during type reduction, while remaining assignable from any `string`. Avoid `Exclude` here: `Exclude<IssueState, string & {}>` distributes over the union and collapses to `never` (every literal extends `string & {}`), while `Exclude<string, "open">` simplifies straight back to `string`. Because `tsc --noEmit` cannot tell whether autocomplete survived a refactor, `--completions --contains` (or `inferredCompletions`) guards the actual cursor output.
 
 ### 4. Never Game `--cost` by Erasing Compile-Time Verification
 
 **Problem:** You can drop `--cost` to zero with `as unknown as Schema.Codec<Foo>`, widening internal helpers to `Record<string, AnySchema>`, or duplicating disconnected runtime schemas and hand-written interfaces. All three erase typechecking and defeat TypeScript.
 
-**Pattern:** Keep runtime definitions checked against a single domain interface. When Effect's full `Schema.Codec` generic hierarchy is genuinely hot inside a module with dozens of DTOs, use a thin structural wrapper (`CodecLike` + branded `OptionalCodec`) that still checks every field name, optionality, and value type:
+**Pattern:** Keep runtime definitions checked against a single domain interface. When Effect's full `Schema.Codec` generic hierarchy is genuinely hot inside a module with dozens of DTOs, wrap `Schema.Struct` in a thin structural interface (`CodecLike<out A>` + branded `OptionalCodec<out A>`) that still checks every field name, optionality, and value type against `T`:
 
 ```ts
 /** Minimal structural codec interface that avoids full Effect Schema.Codec variance overhead. */
@@ -96,18 +106,24 @@ type FieldShape<T> = {
 		: CodecLike<T[K]>;
 };
 
-// Statically checks every field of T against the runtime schema object
-export function defineStruct<T extends object>(fields: FieldShape<T>): CodecLike<T> {
-	/* ... */
-	return { decode: (input) => input as T };
-}
+// Statically checks every field name, optionality, and type of T against the runtime field codecs
+export declare function defineStruct<T extends object>(fields: FieldShape<T>): CodecLike<T>;
+
+// Every exported schema stays cast-free and collapses to one line on hover
+export const IssueSchema: CodecLike<Issue> = defineStruct<Issue>({
+	id: stringCodec,
+	state: literalCodec("OPEN", "CLOSED"),
+	author: UserSchema,
+});
 ```
 
-**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In the `better-gh` GraphQL schema study, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts.
+**Design before codegen:** Before rewriting a schema generator, pipe two candidate wrappers into `typeprobe eval --cost --no-any` to compare their `surface` and `check` instantiations in seconds without touching the repo.
+
+**Why it works:** Every schema field stays strictly checked against `T`, without paying full `Schema.Codec` variance overhead on every property. In the `better-gh` GraphQL schema study, this dropped exported `surface` cost from `65,986` to `200` instantiations and body `check` cost from `39,295` to `17,249` with zero casts in user schemas.
 
 ### 5. Stopping Rules
 
-**Problem:** Chasing ever-lower instantiation numbers wastes time after real ergonomics and check latency are already healthy.
+**Problem:** Chasing ever-lower instantiation numbers wastes time after real ergonomics and check latency are already healthy. This matters especially for coding agents, which can burn 10+ turns chasing `check` cost from `17k` down to `14k` after `surface` is already `< 1k` and readability issues are `0`.
 
 **Pattern:** Stop optimizing once all three hold:
 
@@ -123,7 +139,7 @@ export function defineStruct<T extends object>(fields: FieldShape<T>): CodecLike
 
 ### Bun Workspaces & Conditional `package.json` `exports`
 
-Workspace packages (`packages/*`, `battery/*`) often publish multiple conditional entrypoints (`convex`, `bun`, `types`, `default`). Passing a package directory or `package.json` to `typeprobe audit` discovers and audits every TypeScript export entrypoint automatically:
+Workspace packages (`packages/*`, `battery/*`) often publish conditional entrypoints (`source`, `bun`, `convex`, `types`, `default`). Passing a package directory or `package.json` to `typeprobe audit` resolves **one deduplicated entrypoint per export subpath**, preferring source `.ts`/`.tsx` conditions over `dist/*.d.ts` (falling back to `types` `.d.ts` only when no source exists):
 
 ```bash
 typeprobe audit packages/battery/auth packages/battery/billing --readable --no-any --cost --max-total-instantiations 10000
@@ -155,7 +171,7 @@ Run `typeprobe guide --agents-md` to emit this 3-line block for coding-agent ins
 
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval` (via stdin) to test type-level snippets inside the project's `tsconfig.json`.
-- Use `typeprobe audit <dir|file> --readable --cost` and `typeprobe diff HEAD --fail-on-regressions` to guard exported type ergonomics and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
-- Run `typeprobe guide` or `typeprobe guide --testing` for exact flags and `typeprobe/testing` helper signatures.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files.
+- Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
+- Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```

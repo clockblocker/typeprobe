@@ -1122,6 +1122,14 @@ kbd {
 	transform: translateX(3px);
 }
 
+.quick-pills {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 18px;
+}
+
 .quick-pill {
 	display: inline-flex;
 	align-items: center;
@@ -1129,7 +1137,7 @@ kbd {
 	max-width: 100%;
 	overflow: hidden;
 	height: 38px;
-	margin-top: 18px;
+	margin-top: 0;
 	padding: 0 6px 0 14px;
 	border: 1px solid var(--border);
 	border-radius: 8px;

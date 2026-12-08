@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PAGES } from "./docs/config.ts";
-import { HOME_SKIP_SECTIONS } from "./docs/home.ts";
+import { getHomeSectionReplacements } from "./docs/home.ts";
 import { renderMarkdown } from "./docs/markdown.ts";
 import { buildSearchIndex } from "./docs/search.ts";
 import { renderPage } from "./docs/template.ts";
@@ -28,7 +28,7 @@ const renderedPages = PAGES.map((page) => {
 	const rendered = renderMarkdown(
 		md,
 		page.isHome
-			? { stripFirstH1: true, skipSections: HOME_SKIP_SECTIONS }
+			? { stripFirstH1: true, replaceSections: getHomeSectionReplacements() }
 			: {},
 	);
 	return { page, rendered };

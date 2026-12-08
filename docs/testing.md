@@ -168,7 +168,7 @@ Built-in exemptions avoid common false positives:
 
 - **Autocomplete-preserving empty intersections**: `string & {}` and `number & {}` are never flagged as `object-intersection`.
 - **Readonly broad-key dictionaries**: `Readonly<Record<K, V>>` where `K` is `string`, `number`, `symbol`, `PropertyKey`, or a union thereof (e.g. `Readonly<Record<string, string>>`) is exempt from `utility-type`. `Readonly<User>`, `Readonly<Record<"a" | "b", string>>`, and nested `Readonly<Record<string, Omit<User, "id">>>` are still flagged.
-- **Effect v4 `Data.TaggedError` wrappers**: `YieldableError & { readonly _tag: "..."; } & Readonly<{ ... }>` is exempt on its outer wrapper, while leaks nested inside payload fields (`Omit<User, "id">`, `User & { extra: string }`) or outside `Data.TaggedError` are still flagged.
+- **Effect v4 `Data.TaggedError` & `Data.Error` wrappers**: `YieldableError & { readonly _tag: "..."; } & Readonly<{ ... }>` and `YieldableError & Readonly<{ ... }>` are exempt only on their validated outer wrapper, while leaks nested inside payload fields (`Omit<User, "id">`, `User & { extra: string }`) or outside the error wrapper are still flagged.
 - **Deferred generic parameters**: `Omit<T, "id">` inside `<T>(x: T) => Omit<T, "id">` is exempt because `T` is an in-scope type parameter that TypeScript cannot resolve yet.
 - **Allowlist**: pass `allow: ['string & { readonly __brand: "UserId"; }']` for intentional branded types.
 
@@ -188,7 +188,7 @@ declare const probe: Status;
 const _completionProbe: Status = "";
 ```
 
-Nothing in the fixture runs at runtime — `bun:test` never imports it, and `typeprobe/testing` reads it statically through TS7.
+Nothing in the fixture runs at runtime — `bun:test` never imports it, and `typeprobe/testing` reads it statically through TS7. For quick or zero-dependency autocomplete checks, you do not need a fixture file at all — run `typeprobe eval --completions --contains OPEN,CLOSED` with an inline `/*|*/` marker.
 
 ---
 
@@ -226,7 +226,9 @@ Key fields on `AuditOutput` (inspect full schemas via `typeprobe api typeprobe A
 | `file.combinedCost?` | `{ instantiations, types }` | Combined exported `surface` instantiation cost. |
 | `file.checkCost?` | `{ instantiations, types }` | Fresh-checker implementation body `check` cost. |
 | `file.symbols` | `readonly AuditSymbol[]` | Audited declarations for the file. |
-| `symbol.*` | `name`, `kind`, `exported`, `line`, `column`, `definedIn?`, `signature`, `issues`, `metrics`, `cost?` | Per-symbol hover signature, readability issues, metrics, and optional `{ instantiations, types }`. |
+| `symbol.*` | `name`, `kind`, `exported`, `line`, `column`, `definedIn?`, `signature`, `issues`, `metrics`, `cost?` | Per-symbol hover signature, readability issues, metrics (`{ chars, nodes, depth, unionMembers, intersections }`), and optional `{ instantiations, types }`. |
+| `tp.evalCode(code, opts)` | `{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost? }` | In-memory snippet evaluation with diagnostics, inferred symbols, and optional `surface` / `check` costs. |
+| `tp.completionsAtTargets` / `evalCompletions` | `{ passed, results: { file, line, column, completions: string[], entries, missing?: string[] }[] }` | TS7 LSP completion entries and optional `--contains` missing-item check. |
 
 ---
 

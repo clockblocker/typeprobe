@@ -1,4 +1,5 @@
 import { Command, Flag } from "effect/cli";
+import { AGENTS_MD_SNIPPET } from "../../guide-snippets.ts";
 import { emitStdout } from "../shared.ts";
 
 const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & Agent CLI
@@ -24,7 +25,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 ## Type-Craft & Stopping Rules
 - Prefer \`interface extends\` over \`&\` intersections (cached nominally by TS, flat hovers).
 - Annotate exported schema/factory boundaries (\`export const X: Schema.Decoder<T>\` / \`Schema.Codec<T>\`) to stop recursive inference and \`.d.ts\` bloat.
-- Open literal unions: use \`"a" | "b" | (string & {})\` (verify autocomplete with \`inferredCompletions\`, never \`Exclude\`).
+- Open literal unions: use \`"a" | "b" | (string & {})\` (verify autocomplete with CLI \`eval --completions --contains a,b\` / \`hover --completions\`, or \`inferredCompletions\` when \`typeprobe\` is already in \`package.json\`; never \`Exclude\`).
 - Never game \`--cost\` by erasing compile-time verification (\`as unknown as\`, \`Record<string, AnySchema>\`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin \`CodecLike\` / mapped wrappers if Effect's full \`Schema.Codec\` hierarchy is hot).
 - Stopping rule: once readability issues = \`0\`, \`surface\` cost is low (\`<1k\` inst/module), and \`tsc\` check time is fast, stop micro-optimizing \`check\` cost.
 
@@ -71,16 +72,10 @@ test("public types stay readable and cheap", async () => {
   - \`passed: boolean\`, \`violations: { file?, symbol?, line?, gate, message }[]\`, \`files: AuditFile[]\`, \`projectCost?\`, \`compiler\`
   - \`files[i]\` (\`AuditFile\`): \`{ file, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?: { instantiations, types }, checkCost?: { instantiations, types }, symbols: AuditSymbol[] }\`
     *(exported surface cost is \`files[i].combinedCost?.instantiations\`, body check cost is \`files[i].checkCost?.instantiations\`, issue count is \`files[i].totals.issues\`)*
-  - \`files[i].symbols[j]\` (\`AuditSymbol\`): \`{ name, kind, exported, line, column, definedIn?, signature, issues, metrics: chars, nodes, depth, unionMembers, intersections , cost?: instantiations, types }\`
+  - \`files[i].symbols[j]\` (\`AuditSymbol\`): \`{ name, kind, exported, line, column, definedIn?, signature, issues, metrics: { chars, nodes, depth, unionMembers, intersections }, cost?: { instantiations, types } }\`
 - \`Typeprobe.evalCode(code, opts)\` -> \`{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost? }\`
-- \`Typeprobe.completionsAtTargets(targets, opts)\` / \`evalCompletions(code, opts)\` -> \`{ passed, results: file, line, column, completions: string[], entries, missing? [] }\`
+- \`Typeprobe.completionsAtTargets(targets, opts)\` / \`evalCompletions(code, opts)\` -> \`{ passed, results: { file, line, column, completions: string[], entries, missing?: string[] }[] }\`
 - Discover full signatures anytime via \`typeprobe api typeprobe\` or \`typeprobe api typeprobe/testing\`.
-`;
-
-const AGENTS_MD_SNIPPET = `## TypeScript Inspection (\`typeprobe\`)
-- Use \`typeprobe api <pkg> [Symbol...]\` instead of grepping \`node_modules/**/*.d.ts\`, and \`typeprobe eval\` (via stdin) to test type-level snippets inside the project's \`tsconfig.json\`.
-- Use \`typeprobe audit <dir|file> --readable --cost\` and \`typeprobe diff HEAD --fail-on-regressions\` to guard exported type ergonomics and instantiation budgets (keep \`tsc --noEmit\` for whole-repo error checking).
-- Run \`typeprobe guide\` or \`typeprobe guide --testing\` for exact flags and \`typeprobe/testing\` helper signatures.
 `;
 
 export const guideCommand = Command.make(

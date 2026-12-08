@@ -1,7 +1,7 @@
 import { CLIENT_SCRIPT, INLINE_THEME_INIT } from "./client.ts";
 import { NAV_GROUPS, PAGES, REPO_URL, SITE_URL } from "./config.ts";
 import { escapeHtml } from "./highlight.ts";
-import { HOME_EXTRA_TOC, renderHomeHero, renderHomeShowcase } from "./home.ts";
+import { renderHomeHero } from "./home.ts";
 import { CSS } from "./styles.ts";
 import type { PageDef, RenderedMarkdown, SearchEntry, TocItem } from "./types.ts";
 
@@ -128,16 +128,14 @@ export function renderPage(input: RenderPageInput): string {
 	const { page, index, version, rendered, searchIndex } = input;
 	const canonicalUrl = `${SITE_URL}${page.slug === "index" ? "" : `${page.slug}.html`}`;
 	const seenToc = new Set<string>();
-	const toc: readonly TocItem[] = (
-		page.isHome ? [...rendered.toc, ...HOME_EXTRA_TOC] : rendered.toc
-	).filter((item) => {
+	const toc: readonly TocItem[] = rendered.toc.filter((item) => {
 		if (seenToc.has(item.id)) return false;
 		seenToc.add(item.id);
 		return true;
 	});
 
 	const mainBodyHtml = page.isHome
-		? `${renderHomeHero(version, rendered.lead)}<div class="prose">${rendered.html}\n${renderHomeShowcase()}</div>`
+		? `${renderHomeHero(version, rendered.lead)}<div class="prose">${rendered.html}</div>`
 		: `<p class="eyebrow">${escapeHtml(page.section)}</p><div class="prose">${rendered.html}</div>`;
 
 	const embeddedSearchJson = JSON.stringify(searchIndex).replaceAll("<", "\\u003c");

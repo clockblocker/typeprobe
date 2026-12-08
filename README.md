@@ -2,9 +2,9 @@
   <img src="./typeprobe-logo.svg" alt="typeprobe" width="84" />
 </p>
 
-# typeprobe v5
+# typeprobe
 
-**TypeScript 7+ & Effect 4+ type-surface testguard CLI and async testing library** — audit hover readability, deterministic instantiation budgets, PR type drift, installed-package APIs, and in-project snippets.
+**TypeScript 7+ type-surface toolkit for humans and coding agents.** Benchmark type designs in memory (`eval`), inspect package APIs without reading `.d.ts` walls (`api`), and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations (`audit`, `diff`).
 
 **Docs:** **[https://clockblocker.github.io/typeprobe/](https://clockblocker.github.io/typeprobe/)** · [CLI Reference](./docs/cli.md) · [Testing Library](./docs/testing.md) · [Type-Craft Guide](./docs/type-craft.md) · [Architecture](./docs/architecture.md)
 
@@ -12,24 +12,30 @@
 
 ## Why `typeprobe`?
 
-`tsc --noEmit` proves a program compiles, but stays silent when a refactor turns an exported hover into a 40 KB `Schema.Struct<...>` wall, leaks `Omit<User, "id">` or `User & { extra: number }`, widens `"open" | "closed"` to `string`, breaks editor autocomplete, or triggers tens of thousands of type instantiations per import.
+`tsc --noEmit` proves a program compiles, but stays silent when an export turns into a 40–66 KB `Schema.Struct<...>` hover wall, a recursion-depth collapse silently leaks `any`, `"open" | "closed"` widens to `string`, open-union autocomplete breaks, or a single import triggers tens of thousands of type instantiations. For coding agents, it also eliminates throwing away turns grepping `node_modules/**/*.d.ts` (`api`) or creating scratch `.ts` probe files (`eval`).
 
 | Tool | Responsibility |
 | --- | --- |
 | `tsgo` / `tsc --noEmit` + `@effect/tsgo` + `oxlint-tsgolint` | Whole-repo semantic correctness, Effect rules, linting |
 | `knip` / `dependency-cruiser` | Dead exports, unused dependencies, module boundaries |
-| **`typeprobe`** | Exported type-surface readability, hover & completion locks, PR type drift, deterministic `surface` + `check` instantiation budgets, package API lookup, snippet evaluation |
+| **`typeprobe`** | Exported hover readability, completion locks, PR type drift, `surface` + `check` instantiation budgets, package API lookup, and in-memory snippet benchmarking |
 
-### Real Benchmark (`better-gh` Effect v4 GraphQL Schema)
+### Empirical Results (`better-gh`, `texteater`, & self-audits)
 
-| Metric | Baseline | After Type-Craft Pass |
+| Metric | Baseline | With `typeprobe` |
 | --- | --- | --- |
-| Exported `surface` instantiations | `65,986` | `200` (`-99.7%`) |
-| Implementation `check` body instantiations | `39,295` | `17,249` (strictly checked, zero casts) |
-| Hover length | `39,627` chars | `26` chars |
-| `Schema.d.ts` reads / scratch `.ts` files | Multiple | `0` / `0` (via `api` + `eval`) |
+| Exported `surface` instantiations (`better-gh`) | `65,986` | `200` (`-99.7%`) |
+| Implementation `check` body instantiations | `39,295` | `17,249` (`-56.1%`, strictly checked, zero casts) |
+| Hover & violation walls | `39,627c` / `1.35 MB` (548 leaks) | `26c` / one 35-line grouped summary |
+| Scratch `.ts` probe files created | `29` files | `0` (via `eval --cost --no-any`) |
+| Giant `node_modules/**/*.d.ts` grep loops | `4–5` loops | `0` (via `api <pkg> [Symbol...] --grep`) |
+| Silent recursion-depth `workflow: any` leak | Missed by control run | Caught by `audit --no-any` |
+
+> **Honest positioning:** `typeprobe` delivers higher type-craft quality, zero silent `any` leaks, zero scratch/`.d.ts` churn, and measurable hover and instantiation budgets. It is not a claim to halve wall-clock coding time — it makes the types humans and agents ship measurably cleaner and safer.
 
 ## Install & Build
+
+Put standalone `dist/typeprobe` (or `dist/typeprobe.exe`) on your `PATH` once — it runs against any TypeScript repo with **zero `package.json` dependency**:
 
 ```bash
 bun install
@@ -46,42 +52,47 @@ Shared flags on all commands: `-p, --project <tsconfig>` and `-f, --format compa
 
 | Command | Purpose |
 | --- | --- |
-| `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) — follows barrel re-exports (`export { ... } from`, `export * from`, `export * as Ns from`) with cycle protection & deduplication. Gates readability (`--readable`), `any` leaks (`--no-any`), printed size (`--max-type-chars`), complexity (`--max-nodes`, `--max-depth`), and TS6 instantiation budgets (`--cost`, `--max-instantiations`, `--max-types`, `--max-total-instantiations`, `--max-check-instantiations`). Defaults to `--top 30` with issues first, inline `[... \| 1,356c, d3]` size/depth metrics, `cost` tie-breaking by `chars` → `nodes` → `name`, and both `surface` + `check` body cost. |
-| `typeprobe diff [base-ref]` | Semantic diff of exported type surfaces between `base-ref` (default `HEAD`) and the working tree in memory via TS7's virtual FS overlay — zero repo mutations. Pass `--fail-on-regressions` to exit `1` on new readability issues or `any` leaks. |
-| `typeprobe hover <target...>` | Inspect 1 or many targets in one warm TS7 session (`<file>:<name>`, `<file>:<name>:<line>`, `<file>:<line>:<text>`, `<file>:<line>:<col>`). Always reports structural metrics and readability issues (`--readable` gates exit `1`). Pass `--completions [--cursor end\|start\|N] [--contains a,b]` to inspect or gate TS7 LSP cursor completions directly from the CLI. |
-| `typeprobe api <specifier\|dir\|file> [symbol...]` | Explore TS7-resolved exports of installed packages (`effect/Schema`, `effect/cli`), package dirs, or local modules in ONE session. Full AST `<TypeParams>` + `extends` headers, own members by default (`--inherited` opt-in), merged facets, and >3-overload collapsing (`Codec.pipe --full` to expand). |
-| `typeprobe eval [code]` | Type-check, inspect, or test cursor completions (`/*\|*/` marker + `--completions --contains a,b`) on a snippet in memory inside the project's real `tsconfig.json` & `node_modules` (auto-reads piped stdin, `-`, `--stdin`, or `--file <path>`). Exits `1` on diagnostics, `--readable`, or missing `--contains` failures. |
-| `typeprobe guide` | Print the intent-driven agent cheat sheet + Type-Craft rules, copy-paste `typeprobe/testing` reference (`--testing`), or 3-line `AGENTS.md` snippet (`--agents-md`). |
+| `typeprobe api <specifier\|dir\|file> [symbol...]` | Explore TS7-resolved exports of installed packages (`effect/Schema`), workspace dirs, or local modules. Own members by default, full AST headers, collapsed overloads, and `--grep <re>` filtering on listings *and* targeted symbol members. |
+| `typeprobe eval [code]` | Type-check, A/B-benchmark (`--cost --readable --no-any`), or lock `/*\|*/` cursor completions (`--completions --contains`) on a snippet in memory inside the project's real `tsconfig.json` & `node_modules` (auto-reads piped stdin). |
+| `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) across barrels (`export type`-aware) and deduplicated `package.json` `exports` (source `.ts` over `dist/*.d.ts`). Gates readability (exempting `Data.TaggedError` / `Data.Error`), silent `any` leaks (`--no-any`), grouped/capped compact violations, and `surface` + `check` instantiation budgets (`--cost`). |
+| `typeprobe diff [base-ref]` | Semantic diff of exported type surfaces against `base-ref` (default `HEAD`) in memory via TS7's virtual FS overlay — zero repo mutations. Pass `--fail-on-regressions --no-any` in CI. |
+| `typeprobe hover <target...>` | Inspect 1+ targets (`file:name`, `file:line:text`, `file:line:col`) or LSP cursor completions (`--completions --contains`) in one warm TS7 session with structural metrics & readability checks. |
+| `typeprobe guide` | Print the 6-command cheat sheet + Type-Craft stopping rules, copy-paste `typeprobe/testing` reference (`--testing`), or 3-line `AGENTS.md` snippet (`--agents-md`). |
 
 ### Examples
 
 ```bash
-# Audit a workspace package's conditional exports in CI
+# Inspect package symbols or filter members with --grep (zero .d.ts reads)
+typeprobe api effect/Schema Codec Decoder Struct Struct.Fields -p tsconfig.json
+typeprobe api typescript/unstable/async Checker --grep "Export|Alias" -p tsconfig.json
+
+# A/B-benchmark a type design in memory via stdin (zero scratch .ts files)
+echo 'import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String })' | typeprobe eval -p tsconfig.json --cost --no-any
+
+# Lock open-union autocomplete directly via CLI (zero fixture files)
+echo 'type State = "OPEN" | "CLOSED" | (string & {}); const s: State = "/*|*/";' | typeprobe eval --completions --contains OPEN,CLOSED
+
+# Audit a workspace package's deduplicated exports in CI
 typeprobe audit packages/battery/auth --readable --no-any --cost --max-total-instantiations 10000
 
 # Catch silent type widening or readability regressions in a PR
-typeprobe diff origin/main --fail-on-regressions
-
-# Inspect multiple package symbols in one TS7 session without Pipeable.pipe overload walls
-typeprobe api effect/Schema Codec Decoder Opaque Struct Struct.Fields -p tsconfig.json
-
-# Evaluate a snippet via stdin inside the project's real tsconfig & node_modules
-echo 'import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String })' | typeprobe eval -p tsconfig.json
-
-# Verify open-union autocomplete directly via CLI (no test file needed)
-echo 'type State = "OPEN" | "CLOSED" | (string & {}); const s: State = "/*|*/";' | typeprobe eval --completions --contains OPEN,CLOSED
+typeprobe diff origin/main --fail-on-regressions --no-any
 ```
 
 ### Drop-in `AGENTS.md` Snippet
 
+Run `typeprobe guide --agents-md` to print this 3-line block for coding agents:
+
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
-- Use `typeprobe api <pkg> [Symbol...]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval` (via stdin) to test type-level snippets inside the project's `tsconfig.json`.
-- Use `typeprobe audit <dir|file> --readable --cost` and `typeprobe diff HEAD --fail-on-regressions` to guard exported type ergonomics and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
-- Run `typeprobe guide` or `typeprobe guide --testing` for exact flags and `typeprobe/testing` helper signatures.
+- Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files.
+- Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
+- Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```
 
 ## Testing Library (`typeprobe/testing`)
+
+> **Portability Rule:** Never add a local `file:` or path dependency on `typeprobe` to a repo that does not already depend on it (it breaks `bun install` on CI). Use the standalone `typeprobe` CLI (`audit`, `hover --completions`, `eval --completions`) in external repos; import `typeprobe/testing` directly when `typeprobe` is already in `package.json`.
 
 Async helpers backed by a shared, idle-unref'd TS7 session (see [docs/testing.md](./docs/testing.md) or run `typeprobe guide --testing`):
 
@@ -108,11 +119,11 @@ Effect v4 users can also consume `Typeprobe` and `TypeprobeLive` directly from `
 
 - Prefer `interface extends` over `&` intersections (cached nominally by TS, flat hovers).
 - Annotate exported schema/factory boundaries (`export const X: Schema.Decoder<T>` / `Schema.Codec<T>`) to stop recursive inference and `.d.ts` bloat.
-- Open literal unions: use `"a" | "b" | (string & {})` (verify autocomplete with `inferredCompletions`, never `Exclude`).
-- Never game `--cost` by erasing compile-time verification (`as unknown as`, `Record<string, AnySchema>`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin `CodecLike` / mapped wrappers if Effect's full `Schema.Codec` hierarchy is hot).
+- Open literal unions: use `"a" | "b" | (string & {})` (verify autocomplete with CLI `eval --completions --contains a,b` / `hover --completions`, or `inferredCompletions`; never `Exclude`).
+- Never game `--cost` by erasing compile-time verification (`as unknown as`, `Record<string, AnySchema>`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin `CodecLike<out A>` wrappers when Effect's full `Schema.Codec` hierarchy is hot).
 - Stopping rule: once readability issues = `0`, `surface` cost is low (`<1k` inst/module), and `tsc` check time is fast, stop micro-optimizing `check` cost.
 
 ## Compiler Model
 
-- **Primary engine (TS7+)**: prefers the target project's own `node_modules/typescript` (including `@effect/tsgo`-patched binaries and workspace `customConditions` / conditional `package.json` `exports`) before falling back to co-located `typeprobe-tsgo`, `tsgo` on `PATH`, or bundled TS7. Override with `TYPEPROBE_TS_EXE`.
-- **Deterministic cost (`--cost` / `--max-instantiations`)**: lazily loads an isolated TS6 fresh-checker module (`src/core/cost-ts6.ts`) with 108 embedded gzipped `lib.*.d.ts` files only when cost metrics are requested — zero startup cost otherwise. See [docs/architecture.md](./docs/architecture.md).
+- **Primary engine (TS7+)**: resolves in 6 steps — `TYPEPROBE_TS_EXE` → target project's own `node_modules/typescript` (including `@effect/tsgo`-patched binaries & `customConditions`) → co-located `typeprobe-tsgo` / `tsgo` / `tsc` / `lib/tsc` → running-from-source `import.meta.url` `node_modules` → `tsgo` on `PATH` → build-time fallback.
+- **Deterministic cost (`--cost` / `--max-instantiations`)**: lazily loads an isolated TS6 fresh-checker module (`src/core/cost-ts6.ts`) with 108 embedded gzipped `lib.*.d.ts` files and an `mtime`/`size`-validated program cache only when cost metrics are requested — zero startup cost otherwise. See [docs/architecture.md](./docs/architecture.md).

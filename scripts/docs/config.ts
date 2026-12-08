@@ -9,10 +9,15 @@ export const PAGES: readonly PageDef[] = [
 		source: "docs/index.md",
 		navLabel: "Overview",
 		section: "Start Here",
-		title: "typeprobe — Audit, diff, and test public TypeScript types",
+		title: "typeprobe — TypeScript 7+ Type-Surface Toolkit for Humans & Coding Agents",
 		description:
-			"CLI and testing library for auditing TypeScript hover readability, completion locks, PR type drift, and instantiation budgets.",
+			"TypeScript 7+ type-surface toolkit for humans and coding agents — benchmark type designs in memory (eval), inspect package APIs without reading .d.ts walls (api), and catch hover explosions, silent any leaks, broken autocomplete, and runaway instantiations (audit, diff).",
 		isHome: true,
+		subItems: [
+			{ label: "For Coding Agents", href: "./index.html#for-coding-agents-30-second-setup" },
+			{ label: "Empirical Results", href: "./index.html#empirical-results" },
+			{ label: "The 6 Commands", href: "./index.html#the-6-commands" },
+		],
 	},
 	{
 		slug: "cli",

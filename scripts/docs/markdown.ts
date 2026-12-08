@@ -4,6 +4,7 @@ import type { RenderedMarkdown, SearchSection, TocItem } from "./types.ts";
 export interface RenderMarkdownOptions {
 	readonly stripFirstH1?: boolean;
 	readonly skipSections?: readonly string[];
+	readonly replaceSections?: Readonly<Record<string, string>>;
 }
 
 export function stripInlineMarkdown(text: string): string {
@@ -170,6 +171,7 @@ export function renderMarkdown(
 	const sections: SearchSection[] = [];
 	const seenIds = new Map<string, number>();
 	const skipSet = new Set(options.skipSections ?? []);
+	const replaceMap = options.replaceSections ?? {};
 	const chunks: string[] = [];
 
 	let i = 0;
@@ -361,6 +363,14 @@ export function renderMarkdown(
 			} else if (level === 2) {
 				flushSection();
 				currentH2Text = plainText;
+				const replacement = replaceMap[id];
+				if (replacement !== undefined) {
+					skipCurrentSection = true;
+					activeSection = { id, heading: plainText, textParts: [] };
+					toc.push({ level, id, text: plainText });
+					chunks.push(replacement);
+					continue;
+				}
 				skipCurrentSection = skipSet.has(id);
 				activeSection = { id, heading: plainText, textParts: [] };
 			} else if (level === 3) {

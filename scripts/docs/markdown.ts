@@ -341,15 +341,18 @@ export function renderMarkdown(
 			if (level === 1 && !h1Title) {
 				h1Title = plainText;
 				if (options.stripFirstH1) {
-					while (i < lines.length && lines[i]!.trim() === "") i++;
-					if (i < lines.length && !isBlockStart(i)) {
-						const leadLines: string[] = [];
+					const leadParas: string[] = [];
+					while (i < lines.length) {
+						while (i < lines.length && lines[i]!.trim() === "") i++;
+						if (i >= lines.length || isBlockStart(i)) break;
+						const para: string[] = [];
 						while (i < lines.length && !isBlockStart(i)) {
-							leadLines.push(lines[i]!.trim());
+							para.push(lines[i]!.trim());
 							i++;
 						}
-						lead = leadLines.join(" ");
+						if (para.length > 0) leadParas.push(para.join(" "));
 					}
+					if (leadParas.length > 0) lead = leadParas.join("\n\n");
 					continue;
 				}
 			}

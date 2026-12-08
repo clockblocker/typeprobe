@@ -74,9 +74,16 @@ function renderInspector(): string {
 }
 
 export function renderHomeHero(version: string, lead?: string): string {
-	const leadText =
+	const rawLead =
 		lead ??
-		"TypeScript 7+ type-surface toolkit for humans and coding agents. Benchmark type designs in memory (`eval`), inspect package APIs without reading `.d.ts` walls (`api`), and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations (`audit`, `diff`).";
+		"A TypeScript 7 type-surface toolkit for humans and coding agents.\n\nBenchmark type designs in memory, inspect package APIs without reading `.d.ts` walls, and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations.";
+	const paragraphs = rawLead
+		.split(/\n\n+/)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const leadHtml = paragraphs
+		.map((p, idx) => `<p class="${idx === 0 ? "hero-lead" : "hero-sub"}">${renderInline(p)}</p>`)
+		.join("");
 
 	return [
 		'<section class="home-hero">',
@@ -85,7 +92,7 @@ export function renderHomeHero(version: string, lead?: string): string {
 		`<span class="version-pill"><span class="dot" aria-hidden="true"></span>v${escapeHtml(version)} &middot; TS7 + Effect v4</span>`,
 		"</div>",
 		'<h1 class="hero-title">typeprobe</h1>',
-		`<p class="hero-lead">${renderInline(leadText)}</p>`,
+		leadHtml,
 		'<div class="hero-actions">',
 		'<a class="btn btn-primary" href="#for-coding-agents-30-second-setup">Agent Setup <span class="arrow" aria-hidden="true">&rarr;</span></a>',
 		'<a class="btn" href="./cli.html">CLI Reference</a>',

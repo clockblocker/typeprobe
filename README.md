@@ -4,7 +4,9 @@
 
 # typeprobe
 
-**TypeScript 7+ type-surface toolkit for humans and coding agents.** Benchmark type designs in memory (`eval`), inspect package APIs without reading `.d.ts` walls (`api`), and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations (`audit`, `diff`).
+**A TypeScript 7 type-surface toolkit for humans and coding agents.**
+
+Benchmark type designs in memory, inspect package APIs without reading `.d.ts` walls, and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations.
 
 **Docs:** **[https://clockblocker.github.io/typeprobe/](https://clockblocker.github.io/typeprobe/)** · [CLI Reference](./docs/cli.md) · [Testing Library](./docs/testing.md) · [Type-Craft Guide](./docs/type-craft.md) · [Architecture](./docs/architecture.md)
 

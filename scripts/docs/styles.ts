@@ -1041,14 +1041,29 @@ kbd {
 }
 
 .hero-lead {
-	max-width: 62ch;
-	margin: 0 0 28px;
-	color: var(--prose);
-	font-size: 1.125rem;
-	line-height: 1.65;
+	max-width: 60ch;
+	margin: 0 0 10px;
+	color: var(--text);
+	font-size: 1.1875rem;
+	font-weight: 500;
+	line-height: 1.5;
+	letter-spacing: -0.015em;
 }
 
-.hero-lead code {
+.hero-sub {
+	max-width: 60ch;
+	margin: 0 0 28px;
+	color: var(--text-muted);
+	font-size: 1rem;
+	line-height: 1.68;
+}
+
+.hero-lead:last-of-type {
+	margin-bottom: 28px;
+}
+
+.hero-lead code,
+.hero-sub code {
 	padding: 0.1em 0.35em;
 	border: 1px solid var(--border);
 	border-radius: 5px;

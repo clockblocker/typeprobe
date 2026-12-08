@@ -1,6 +1,8 @@
 # typeprobe
 
-TypeScript 7+ type-surface toolkit for humans and coding agents. Benchmark type designs in memory (`eval`), inspect package APIs without reading `.d.ts` walls (`api`), and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations (`audit`, `diff`).
+A TypeScript 7 type-surface toolkit for humans and coding agents.
+
+Benchmark type designs in memory, inspect package APIs without reading `.d.ts` walls, and catch hover explosions, silent `any` leaks, broken autocomplete, and runaway instantiations.
 
 ## What `typeprobe` Catches (and What Agents Stop Wasting Turns On)
 

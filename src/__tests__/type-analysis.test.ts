@@ -28,6 +28,31 @@ describe("typeReadabilityIssues", () => {
 		expect(typeReadabilityIssues('"Omit<User, id>"')).toEqual([]);
 	});
 
+	test("exempts Readonly<Record<K, V>> for broad index keys while still flagging Readonly<User> and narrow Records", () => {
+		expect(typeReadabilityIssues("Readonly<Record<string, string>>")).toEqual([]);
+		expect(typeReadabilityIssues("Readonly<Record<number, unknown>>")).toEqual([]);
+		expect(typeReadabilityIssues("Readonly<Record<symbol, boolean>>")).toEqual([]);
+		expect(typeReadabilityIssues("Readonly<Record<PropertyKey, string>>")).toEqual([]);
+		expect(typeReadabilityIssues("Readonly<Record<string | number, string>>")).toEqual([]);
+
+		// Still flag Readonly<User> and other unresolved utility types
+		const readonlyUser = typeReadabilityIssues("Readonly<User>");
+		expect(readonlyUser).toHaveLength(1);
+		expect(readonlyUser[0]!.rule).toBe("utility-type");
+		expect(readonlyUser[0]!.text).toBe("Readonly<User>");
+
+		// Narrow finite-key Records wrapped in Readonly<...> are still flagged
+		const readonlyLiteralRecord = typeReadabilityIssues('Readonly<Record<"a" | "b", string>>');
+		expect(readonlyLiteralRecord).toHaveLength(1);
+		expect(readonlyLiteralRecord[0]!.rule).toBe("utility-type");
+
+		// Nested unresolved utility types inside the value position are still flagged
+		const nestedUtility = typeReadabilityIssues('Readonly<Record<string, Omit<User, "id">>>');
+		expect(nestedUtility).toHaveLength(1);
+		expect(nestedUtility[0]!.rule).toBe("utility-type");
+		expect(nestedUtility[0]!.text).toBe('Omit<User, "id">');
+	});
+
 	test("flags object intersections while allowing string & {} and allowlist", () => {
 		const issues = typeReadabilityIssues("User & { id: string; }");
 		expect(issues).toHaveLength(1);

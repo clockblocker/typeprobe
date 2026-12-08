@@ -18,7 +18,7 @@ bun test             # unit + CLI + compiled-binary tests
 
 | Command | Purpose |
 | --- | --- |
-| `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) for readability (`--readable`), `any` leaks (`--no-any`), printed size (`--max-type-chars`), structural complexity (`--max-nodes`, `--max-depth`), and deterministic TS6 instantiation budgets (`--cost`, `--max-instantiations`, `--max-types`, `--max-total-instantiations`). Defaults to `--top 30` in compact mode (`--top 0` for all, JSON always emits all) with issues floated first and `--sort cost\|chars\|size\|name\|source`. Exits `1` on violation. |
+| `typeprobe audit <file\|dir\|package.json\|glob...>` | Audit exported types (or `--all`) for readability (`--readable`), `any` leaks (`--no-any`), printed size (`--max-type-chars`), structural complexity (`--max-nodes`, `--max-depth`), and deterministic TS6 instantiation budgets (`--cost`, `--max-instantiations`, `--max-types`, `--max-total-instantiations`, `--max-check-instantiations`). Defaults to `--top 30` in compact mode (`--top 0` for all, JSON always emits all) with issues floated first and `--sort cost\|chars\|size\|name\|source`. Exits `1` on violation. |
 | `typeprobe diff [base-ref]` | Semantic diff of exported type surfaces between `base-ref` (default `HEAD`) and the working tree, evaluated in-memory via TS7's virtual FS overlay without mutating the repo. Pass `--fail-on-regressions` to exit `1` on readability regressions or newly introduced `any`. |
 | `typeprobe hover <target...>` | Inspect 1 or many targets in one warm TS7 session (`<file>:<name>`, `<file>:<name>:<line>`, `<file>:<line>:<text>`, `<file>:<line>:<col>`) — always reports metrics & readability issues; supports `--full`, `--readable` (gate exit 1), `--cost`, `--docs`, `--sort-unions`, `--max-chars`. |
 | `typeprobe api <specifier\|dir\|file> [symbol...]` | Explore TS7-resolved exports of installed packages (e.g. `effect/Schema`, `effect/cli`), package directories, or local modules in ONE session. Symbol drill-down prints full AST `<TypeParams>` + `extends` headers, own members by default (`--inherited` opt-in), merged function + interface + namespace facets, and `.d.ts` `file:line` locations while collapsing >3-overload methods like `Pipeable.pipe` unless explicitly drilled (`Codec.pipe --full`). |
@@ -57,6 +57,14 @@ typeprobe api effect/Schema Codec Decoder Opaque Struct Struct.Fields -p tsconfi
 # Evaluate a snippet via stdin inside the project's real tsconfig & node_modules
 echo 'import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String })' | typeprobe eval -p tsconfig.json
 ```
+
+## Type-Craft & Stopping Rules
+
+- Prefer `interface extends` over `&` intersections (cached nominally by TS, flat hovers).
+- Annotate exported schema/factory boundaries (`export const X: Schema.Decoder<T>` / `Schema.Codec<T>`) to stop recursive inference and `.d.ts` bloat.
+- Open literal unions: use `"a" | "b" | (string & {})` (verify autocomplete with `inferredCompletions`, never `Exclude`).
+- Never game `--cost` by erasing compile-time verification (`as unknown as`, `Record<string, AnySchema>`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin `CodecLike` / mapped wrappers if Effect's full `Schema.Codec` hierarchy is hot).
+- Stopping rule: once readability issues = `0`, `surface` cost is low (`<1k` inst/module), and `tsc` check time is fast, stop micro-optimizing `check` cost.
 
 ## Testing Library (`typeprobe/testing`)
 

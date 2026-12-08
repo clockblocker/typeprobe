@@ -326,6 +326,70 @@ function findTruncationIssues(text: string, tokens: readonly Token[]): Readabili
 	return issues;
 }
 
+function isBroadIndexKeyToken(tok: Token): boolean {
+	return (
+		tok.kind === SyntaxKind.StringKeyword ||
+		tok.kind === SyntaxKind.NumberKeyword ||
+		tok.kind === SyntaxKind.SymbolKeyword ||
+		(tok.kind === SyntaxKind.Identifier && tok.text === "PropertyKey")
+	);
+}
+
+/**
+ * Exempt `Readonly<Record<K, V>>` when `K` is a broad index key (`string`, `number`,
+ * `symbol`, `PropertyKey`, or a union thereof) because TypeScript prints readonly
+ * index-signature dictionaries in this idiomatic form.
+ */
+function isReadonlyBroadRecord(
+	tokens: readonly Token[],
+	nameIdx: number,
+	closeIdx: number,
+): boolean {
+	if (tokens[nameIdx]?.text !== "Readonly") return false;
+	let innerStart = nameIdx + 2;
+	let innerEnd = closeIdx;
+	while (
+		innerStart < innerEnd - 1 &&
+		tokens[innerStart]!.kind === SyntaxKind.OpenParenToken &&
+		findMatchingClose(tokens, innerStart) === innerEnd - 1
+	) {
+		innerStart++;
+		innerEnd--;
+	}
+	if (
+		innerStart + 3 >= innerEnd ||
+		tokens[innerStart]!.kind !== SyntaxKind.Identifier ||
+		tokens[innerStart]!.text !== "Record" ||
+		tokens[innerStart + 1]!.kind !== SyntaxKind.LessThanToken
+	) {
+		return false;
+	}
+	const recordClose = findMatchingClose(tokens, innerStart + 1);
+	if (recordClose !== innerEnd - 1) return false;
+
+	const typeArgs = splitTopLevel(tokens, innerStart + 2, recordClose, SyntaxKind.CommaToken);
+	if (typeArgs.length !== 2) return false;
+	const [keyStart, keyEnd] = typeArgs[0]!;
+	const [valStart, valEnd] = typeArgs[1]!;
+	if (keyStart >= keyEnd || valStart >= valEnd) return false;
+
+	const keyParts = splitTopLevel(tokens, keyStart, keyEnd, SyntaxKind.BarToken);
+	if (keyParts.length === 0) return false;
+	return keyParts.every(([pStart, pEnd]) => {
+		let s = pStart;
+		let e = pEnd;
+		while (
+			s < e - 1 &&
+			tokens[s]!.kind === SyntaxKind.OpenParenToken &&
+			findMatchingClose(tokens, s) === e - 1
+		) {
+			s++;
+			e--;
+		}
+		return e === s + 1 && isBroadIndexKeyToken(tokens[s]!);
+	});
+}
+
 /**
  * Find every readability & anti-entropy issue in printed TypeScript type text.
  * Uses TS7's scanner, so string/template literals are never mistaken for type syntax.
@@ -354,7 +418,7 @@ export function typeReadabilityIssues(
 	const insideRange = (ranges: ReadonlyArray<readonly [number, number]>, pos: number) =>
 		ranges.some(([s, e]) => pos >= s && pos < e);
 
-	// 1. Utility types + Effect 4 smells + explicit `any` leaks
+	// 1. Utility types + explicit `any` leaks
 	for (let i = 0; i < tokens.length; i++) {
 		const tok = tokens[i]!;
 
@@ -379,7 +443,8 @@ export function typeReadabilityIssues(
 				flaggedUtilities.has(tok.text) &&
 				!insideRange(utilityRanges, tok.start) &&
 				tokens[i - 1]?.kind !== SyntaxKind.DotToken &&
-				!spanMentionsTypeParam(tokens, i + 2, close, typeParams)
+				!spanMentionsTypeParam(tokens, i + 2, close, typeParams) &&
+				!isReadonlyBroadRecord(tokens, i, close)
 			) {
 				const spanText = printed.slice(tok.start, tokens[close]!.end);
 				issues.push({

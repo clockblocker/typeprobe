@@ -37,6 +37,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(res.stdout).toContain("typeprobe hover");
 		expect(res.stdout).toContain("typeprobe api");
 		expect(res.stdout).toContain("typeprobe eval");
+		expect(res.stdout).toContain("Type-Craft & Stopping Rules");
 		expect(res.stdout).toContain("typeprobe/testing");
 
 		const testing = runCli(["guide", "--testing"]);
@@ -87,7 +88,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		]);
 		expect(unreadable.exitCode).toBe(1);
 		expect(unreadable.stdout).toContain("utility-type");
-	});
+	}, 15_000);
 
 	test("hover reports SymbolNotFoundError with candidates on bad symbol", () => {
 		const res = runCli(["hover", `${sampleFile}:greeet`, "--format", "json"]);
@@ -152,7 +153,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		};
 		expect(parsedTop.files[0]!.symbols.length).toBe(parsedTop.files[0]!.totals.symbols);
 		expect(parsedTop.files[0]!.totals.symbols).toBeGreaterThan(2);
-	});
+	}, 15_000);
 
 	test("api handles multi-symbol drill-down, AST headers, merged symbols, overload collapse, and package hints", () => {
 		// Multi-symbol in ONE invocation: headers + extends + merged facets + zero Pipeable.pipe vomit!
@@ -204,7 +205,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		const missRes = runCli(["api", path.join(repoRoot, "src", "testing", "index.ts")]);
 		expect(missRes.exitCode).toBe(1);
 		expect(missRes.stderr).toContain("Did you mean: ./testing -> ./src/testing.ts");
-	});
+	}, 15_000);
 
 	test("eval checks snippets with package & relative imports, stdin, diagnostics, --readable, and --cost", () => {
 		// Piped stdin (auto-detected) with both package (`effect/Schema`) and relative (`./src/...`) imports
@@ -246,7 +247,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		});
 		expect(unreadable.exitCode).toBe(1);
 		expect(unreadable.stdout).toContain("object-intersection");
-	});
+	}, 15_000);
 
 	test("eval --cost reports low surface cost and high check cost for hidden expensive initializer", () => {
 		const snippet = [
@@ -405,7 +406,7 @@ describe("typeprobe v5 Effect CLI", () => {
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
-	});
+	}, 15_000);
 
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";

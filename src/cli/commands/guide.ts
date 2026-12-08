@@ -18,6 +18,13 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
    - PowerShell: \`@' import * as S from "effect/Schema"; export const x = S.Struct({ id: S.String }) '@ | typeprobe eval -p tsconfig.json\`
    - Bash: \`typeprobe eval -p tsconfig.json <<< 'import * as S from "effect/Schema"; export const x = S.String'\`
 
+## Type-Craft & Stopping Rules
+- Prefer \`interface extends\` over \`&\` intersections (cached nominally by TS, flat hovers).
+- Annotate exported schema/factory boundaries (\`export const X: Schema.Decoder<T>\` / \`Schema.Codec<T>\`) to stop recursive inference and \`.d.ts\` bloat.
+- Open literal unions: use \`"a" | "b" | (string & {})\` (verify autocomplete with \`inferredCompletions\`, never \`Exclude\`).
+- Never game \`--cost\` by erasing compile-time verification (\`as unknown as\`, \`Record<string, AnySchema>\`) or duplicating disconnected types — keep runtime definitions statically checked against one source of truth (thin \`CodecLike\` / mapped wrappers if Effect's full \`Schema.Codec\` hierarchy is hot).
+- Stopping rule: once readability issues = \`0\`, \`surface\` cost is low (\`<1k\` inst/module), and \`tsc\` check time is fast, stop micro-optimizing \`check\` cost.
+
 ## \`typeprobe/testing\` (run \`typeprobe guide --testing\` for copy-paste example + options)
 - \`await expectType(file, { name | line+text | line+column, printed?, readable?, noAny?, maxChars?, maxNodes?, maxDepth?, maxInstantiations?, maxTypes?, project? })\`
 - \`await expectTypes(file, { types: [...], readable?, noAny?, maxInstantiations?, maxTypes?, project? })\`

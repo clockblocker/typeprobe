@@ -126,6 +126,7 @@ export const AuditFileSchema = Schema.Struct({
 	symbols: Schema.Array(AuditSymbolSchema),
 	totals: AuditFileTotalsSchema,
 	combinedCost: Schema.optionalKey(TypeCostSchema),
+	checkCost: Schema.optionalKey(TypeCostSchema),
 });
 export type AuditFile = Schema.Schema.Type<typeof AuditFileSchema>;
 
@@ -226,6 +227,8 @@ export const EvalOutputSchema = Schema.Struct({
 	diagnostics: Schema.Array(EvalDiagnosticSchema),
 	errorCount: Schema.Number,
 	symbols: Schema.Array(AuditSymbolSchema),
+	surfaceCost: Schema.optionalKey(TypeCostSchema),
+	checkCost: Schema.optionalKey(TypeCostSchema),
 	passed: Schema.Boolean,
 });
 export type EvalOutput = Schema.Schema.Type<typeof EvalOutputSchema>;

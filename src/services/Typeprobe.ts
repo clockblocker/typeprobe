@@ -118,6 +118,7 @@ export interface AuditOptions {
 	readonly maxInstantiations?: number;
 	readonly maxTypes?: number;
 	readonly maxTotalInstantiations?: number;
+	readonly maxCheckInstantiations?: number;
 	readonly includeCost?: boolean;
 	readonly includeProjectCost?: boolean;
 	readonly allow?: readonly string[];
@@ -1071,13 +1072,19 @@ export function makeTypeprobeService(): {
 				}
 
 				let combinedCost: TypeCost | undefined;
-				if (options.needTs6Cost && symbols.length > 0) {
+				let checkCost: TypeCost | undefined;
+				if (options.needTs6Cost) {
 					const measured = await measureTs6PositionCosts(
 						absFile,
 						symbols.map((s) => ({ line: s.line, column: s.column })),
-						{ project: options.project, includeCombined: true },
+						{
+							project: options.project,
+							includeCombined: symbols.length > 0,
+							includeCheck: true,
+						},
 					);
 					combinedCost = measured.combined;
+					checkCost = measured.checkCost;
 					for (let i = 0; i < symbols.length; i++) {
 						symbols[i] = { ...symbols[i]!, cost: measured.costs[i] };
 					}
@@ -1136,6 +1143,7 @@ export function makeTypeprobeService(): {
 					symbols,
 					totals,
 					...(combinedCost ? { combinedCost } : {}),
+					...(checkCost ? { checkCost } : {}),
 				});
 			}
 		});
@@ -1162,7 +1170,8 @@ export function makeTypeprobeService(): {
 			Boolean(options.includeCost) ||
 			options.maxInstantiations !== undefined ||
 			options.maxTypes !== undefined ||
-			options.maxTotalInstantiations !== undefined;
+			options.maxTotalInstantiations !== undefined ||
+			options.maxCheckInstantiations !== undefined;
 
 		// Group files by session so monorepo packages with different tsconfigs each use their own!
 		const bySession = new Map<Ts7Session, string[]>();
@@ -1275,7 +1284,19 @@ export function makeTypeprobeService(): {
 				violations.push({
 					file: f.file,
 					gate: "max-total-instantiations",
-					message: `Module combined cost ${f.combinedCost.instantiations} instantiations exceeds --max-total-instantiations ${options.maxTotalInstantiations}.`,
+					message: `Module surface cost ${f.combinedCost.instantiations} instantiations exceeds --max-total-instantiations ${options.maxTotalInstantiations}.`,
+				});
+			}
+
+			if (
+				options.maxCheckInstantiations !== undefined &&
+				f.checkCost &&
+				f.checkCost.instantiations > options.maxCheckInstantiations
+			) {
+				violations.push({
+					file: f.file,
+					gate: "max-check-instantiations",
+					message: `Module check cost ${f.checkCost.instantiations} instantiations exceeds --max-check-instantiations ${options.maxCheckInstantiations}.`,
 				});
 			}
 		}
@@ -2031,17 +2052,23 @@ export function makeTypeprobeService(): {
 					});
 				}
 
-				if (options.includeCost && symbols.length > 0) {
-					const { costs } = await measureTs6PositionCosts(
+				let surfaceCost: TypeCost | undefined;
+				let checkCost: TypeCost | undefined;
+				if (options.includeCost) {
+					const measured = await measureTs6PositionCosts(
 						evalFile,
 						symbols.map((s) => ({ line: s.line, column: s.column })),
 						{
 							project: ref.projectFile,
+							includeCombined: symbols.length > 0,
+							includeCheck: true,
 							virtualFiles: { [evalFile]: code },
 						},
 					);
+					surfaceCost = measured.combined;
+					checkCost = measured.checkCost;
 					for (let i = 0; i < symbols.length; i++) {
-						symbols[i] = { ...symbols[i]!, cost: costs[i] };
+						symbols[i] = { ...symbols[i]!, cost: measured.costs[i] };
 					}
 				}
 
@@ -2054,6 +2081,8 @@ export function makeTypeprobeService(): {
 					diagnostics,
 					errorCount,
 					symbols,
+					...(surfaceCost ? { surfaceCost } : {}),
+					...(checkCost ? { checkCost } : {}),
 					passed: errorCount === 0 && !readabilityFailed,
 				};
 			});

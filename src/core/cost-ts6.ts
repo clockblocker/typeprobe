@@ -17,7 +17,9 @@ import type { TypeCost } from "../schema.ts";
 
 type Ts6Module = typeof TS6;
 type CountingChecker = TS6.TypeChecker &
-	Pick<TS6.Program, "getInstantiationCount" | "getTypeCount">;
+	Pick<TS6.Program, "getInstantiationCount" | "getTypeCount"> & {
+		readonly getDiagnostics?: (sourceFile?: TS6.SourceFile) => readonly TS6.Diagnostic[];
+	};
 type CreateTypeChecker = (host: TS6.Program) => CountingChecker;
 
 export interface CostPosition {
@@ -387,9 +389,14 @@ export async function measureTs6PositionCosts(
 	options?: {
 		readonly project?: string;
 		readonly includeCombined?: boolean;
+		readonly includeCheck?: boolean;
 		readonly virtualFiles?: Readonly<Record<string, string>>;
 	},
-): Promise<{ readonly costs: TypeCost[]; readonly combined?: TypeCost }> {
+): Promise<{
+	readonly costs: TypeCost[];
+	readonly combined?: TypeCost;
+	readonly checkCost?: TypeCost;
+}> {
 	const ts = await loadTs6();
 	const embeddedLibs = await getEmbeddedLibs();
 	const diskLibDir = getDiskLibDir();
@@ -457,7 +464,28 @@ export async function measureTs6PositionCosts(
 		};
 	}
 
-	return combined ? { costs, combined } : { costs };
+	let checkCost: TypeCost | undefined;
+	if (options?.includeCheck) {
+		const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
+		const startInst = checker.getInstantiationCount();
+		const startTypes = checker.getTypeCount();
+		if (typeof checker.getDiagnostics === "function") {
+			checker.getDiagnostics(sourceFile);
+		} else {
+			cached.program.getSemanticDiagnostics(sourceFile);
+		}
+		checkCost = {
+			instantiations: checker.getInstantiationCount() - startInst,
+			types: checker.getTypeCount() - startTypes,
+			compiler: compilerLabel,
+		};
+	}
+
+	return {
+		costs,
+		...(combined ? { combined } : {}),
+		...(checkCost ? { checkCost } : {}),
+	};
 }
 
 export function clearTs6CostCache(): void {

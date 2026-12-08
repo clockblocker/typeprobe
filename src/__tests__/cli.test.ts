@@ -248,6 +248,70 @@ describe("typeprobe v5 Effect CLI", () => {
 		expect(unreadable.stdout).toContain("object-intersection");
 	});
 
+	test("eval --cost reports low surface cost and high check cost for hidden expensive initializer", () => {
+		const snippet = [
+			'type Tuple<N extends number, T extends unknown[] = []> = T["length"] extends N ? T : Tuple<N, [...T, N]>;',
+			"export const hidden: unknown = null as unknown as Tuple<25>;",
+			"",
+		].join("\n");
+
+		const evalRes = runCli(["eval", "--cost", "--format", "json"], { stdin: snippet });
+		expect(evalRes.exitCode).toBe(0);
+		const evalJson = JSON.parse(evalRes.stdout) as {
+			surfaceCost?: { instantiations: number; types: number };
+			checkCost?: { instantiations: number; types: number };
+		};
+		expect(evalJson.surfaceCost!.instantiations).toBeLessThan(10);
+		expect(evalJson.checkCost!.instantiations).toBeGreaterThan(200);
+
+		const evalCompact = runCli(["eval", "--cost"], { stdin: snippet });
+		expect(evalCompact.exitCode).toBe(0);
+		expect(evalCompact.stdout).toContain("surface:");
+		expect(evalCompact.stdout).toContain("check:");
+	}, 15_000);
+
+	test("audit --cost and --max-check-instantiations gate hidden initializer cost", () => {
+		const snippet = [
+			'type Tuple<N extends number, T extends unknown[] = []> = T["length"] extends N ? T : Tuple<N, [...T, N]>;',
+			"export const hidden: unknown = null as unknown as Tuple<25>;",
+			"",
+		].join("\n");
+		const tmpFile = path.join(os.tmpdir(), `tp-check-cost-${Date.now()}.ts`);
+		fs.writeFileSync(tmpFile, snippet);
+		try {
+			const auditCompact = runCli(["audit", tmpFile, "--cost"]);
+			expect(auditCompact.exitCode).toBe(0);
+			expect(auditCompact.stdout).toContain("surface:");
+			expect(auditCompact.stdout).toContain("check:");
+
+			const auditGate = runCli([
+				"audit",
+				tmpFile,
+				"--max-check-instantiations",
+				"50",
+				"--format",
+				"json",
+			]);
+			expect(auditGate.exitCode).toBe(1);
+			const auditJson = JSON.parse(auditGate.stdout) as {
+				passed: boolean;
+				files: Array<{
+					combinedCost?: { instantiations: number };
+					checkCost?: { instantiations: number };
+				}>;
+				violations: Array<{ gate: string }>;
+			};
+			expect(auditJson.passed).toBe(false);
+			expect(auditJson.files[0]!.combinedCost!.instantiations).toBeLessThan(10);
+			expect(auditJson.files[0]!.checkCost!.instantiations).toBeGreaterThan(200);
+			expect(auditJson.violations.some((v) => v.gate === "max-check-instantiations")).toBe(
+				true,
+			);
+		} finally {
+			fs.rmSync(tmpFile, { force: true });
+		}
+	}, 15_000);
+
 	test("diff compares HEAD vs working tree without mutating repo and catches regressions", () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-diff-"));
 		const git = (...gitArgs: string[]) =>

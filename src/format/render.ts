@@ -173,7 +173,12 @@ export function renderAuditCompact(
 		];
 		if (f.combinedCost) {
 			headerParts.push(
-				`combined: ${fmtNum(f.combinedCost.instantiations)} inst, ${fmtNum(f.combinedCost.types)} types`,
+				`surface: ${fmtNum(f.combinedCost.instantiations)} inst, ${fmtNum(f.combinedCost.types)} types`,
+			);
+		}
+		if (f.checkCost) {
+			headerParts.push(
+				`check: ${fmtNum(f.checkCost.instantiations)} inst, ${fmtNum(f.checkCost.types)} types`,
 			);
 		}
 		const lines = [`## ${relPath(f.file)} (${headerParts.join(" | ")})`];
@@ -380,8 +385,21 @@ export function renderEvalCompact(
 		sections.push(dLines.join("\n"));
 	}
 
+	const costParts: string[] = [];
+	if (output.surfaceCost) {
+		costParts.push(
+			`surface: ${fmtNum(output.surfaceCost.instantiations)} inst, ${fmtNum(output.surfaceCost.types)} types`,
+		);
+	}
+	if (output.checkCost) {
+		costParts.push(
+			`check: ${fmtNum(output.checkCost.instantiations)} inst, ${fmtNum(output.checkCost.types)} types`,
+		);
+	}
+	const costSuffix = costParts.length > 0 ? ` (${costParts.join(" | ")})` : "";
+
 	if (output.symbols.length > 0) {
-		const sLines = ["## Inferred Types"];
+		const sLines = [`## Inferred Types${costSuffix}`];
 		for (const sym of output.symbols) {
 			const sig = capText(sym.signature, maxChars);
 			const badge = sym.cost
@@ -395,6 +413,8 @@ export function renderEvalCompact(
 			}
 		}
 		sections.push(sLines.join("\n"));
+	} else if (costParts.length > 0) {
+		sections.push(`## Cost${costSuffix}`);
 	}
 
 	if (sections.length === 0) {

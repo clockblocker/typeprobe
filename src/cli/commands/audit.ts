@@ -73,7 +73,13 @@ export const auditCommand = Command.make(
 		maxTotalInstantiations: Flag.Int("max-total-instantiations").pipe(
 			Flag.optional,
 			Flag.withDescription(
-				"Gate: fail exit 1 if a module's combined instantiations exceed N (triggers --cost).",
+				"Gate: fail exit 1 if a module's exported surface instantiations exceed N (triggers --cost).",
+			),
+		),
+		maxCheckInstantiations: Flag.Int("max-check-instantiations").pipe(
+			Flag.optional,
+			Flag.withDescription(
+				"Gate: fail exit 1 if checking the file's implementation bodies exceeds N instantiations (triggers --cost).",
 			),
 		),
 		allow: Flag.String("allow").pipe(
@@ -121,6 +127,7 @@ export const auditCommand = Command.make(
 				maxInstantiations: Option.getOrUndefined(config.maxInstantiations),
 				maxTypes: Option.getOrUndefined(config.maxTypes),
 				maxTotalInstantiations: Option.getOrUndefined(config.maxTotalInstantiations),
+				maxCheckInstantiations: Option.getOrUndefined(config.maxCheckInstantiations),
 				allow: config.allow,
 				sort: Option.getOrUndefined(config.sort) as AuditSortMode | undefined,
 				top,

@@ -6,7 +6,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7+ Type-Surface Testguard & A
 ## When to Use Which Command
 1. **Audit exported types & CI budgets** (files, dirs, \`package.json\` exports, globs — defaults to \`--top 30\`, issues first):
    \`typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantiations 10000\`
-   (also: \`--sort cost|chars|name|source\`, \`--top 0\`, \`--max-type-chars N\`, \`--allow "..."\`, \`--all\`)
+   (also: \`--sort cost|chars|name|source\`, \`--top 0\`, \`--max-type-chars N\`, \`--max-check-instantiations N\`, \`--allow "..."\`, \`--all\`; \`--cost\` shows both \`surface\` export cost and \`check\` body cost)
 2. **Catch PR / refactor type drift** (in-memory TS7 virtual FS overlay, zero repo mutations):
    \`typeprobe diff HEAD --fail-on-regressions\`
 3. **Inspect 1+ symbols or expressions in one call** (always reports metrics & readability issues):

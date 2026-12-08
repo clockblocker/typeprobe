@@ -81,9 +81,9 @@ All commands share `-p, --project <tsconfig>`, `-f, --format compact|json`, and 
 | --- | --- |
 | [`typeprobe audit`](./docs/cli.md#typeprobe-audit) | Audit files, barrels, and `package.json` exports for hover readability, silent `any` leaks, and `surface` + `check` instantiation budgets. |
 | [`typeprobe diff`](./docs/cli.md#typeprobe-diff) | Semantically diff exported type surfaces against any git ref in memory without touching your working tree. |
-| [`typeprobe hover`](./docs/cli.md#typeprobe-hover) | Inspect exact hover signatures, structural metrics, readability checks, or cursor completions on specific targets in one warm TS7 session. |
+| [`typeprobe hover`](./docs/cli.md#typeprobe-hover) | Inspect hover signatures, VS Code LSP tooltips (`--verbosity 0\|1\|2`), structural metrics, readability checks, or cursor completions in one warm TS7 session. |
 | [`typeprobe api`](./docs/cli.md#typeprobe-api) | Query TS7-resolved exports and own members of installed packages, workspace packages, or local modules with `--grep` filtering. |
-| [`typeprobe eval`](./docs/cli.md#typeprobe-eval) | Type-check, A/B-benchmark (`--cost`), or lock `/*\|*/` cursor completions on an in-memory snippet inside your project's `tsconfig.json`. |
+| [`typeprobe eval`](./docs/cli.md#typeprobe-eval) | Type-check, A/B-benchmark (`--cost`), or lock `/*\|*/` cursor completions on an in-memory snippet (via stdin or virtual `--file <path>`) inside your project's `tsconfig.json`. |
 | [`typeprobe guide`](./docs/cli.md#typeprobe-guide) | Print the CLI cheat sheet, `typeprobe/testing` reference (`--testing`), or drop-in `AGENTS.md` snippet (`--agents-md`). |
 
 ---
@@ -100,7 +100,7 @@ In a blinded 4-arm A/B evaluation on `better-gh` (refactoring Effect v4 GraphQL 
 | Silent `any` (`GetPRChecksData`) | Present (`1`) | **Missed** | **Caught (`0` issues / `0` `any`)** |
 | Scratch `.ts` files / `Schema.d.ts` reads | — | `29` files / `4+3g` reads | **`0` files / `0` reads** |
 
-**Honest caveat:** Wall time was comparable (`25m 34s` Control A vs. `29m 06s` Treatment D). The leverage was not raw speed — it was eliminating silent `any` leaks and unchecked casts, collapsing hover walls, and cutting scratch-file and `.d.ts` grep churn to zero. See **[Benchmarks & Field Notes](./docs/benchmarks.md)** for the full 4-arm table, methodology, and real failure modes that shaped v5.
+**Honest caveats & Case Study 2 (`texteater`):** Wall time was not faster on either benchmark (`25m 34s` vs. `29m 06s` on `better-gh`; `36m 54s` vs. `41m 53s` on `texteater`). On our second clean blinded A/B (`texteater`, a 137-route generated unit type algebra across 5 packages), both arms cut `tsc` instantiations `-75%` (`15.62M → 3.88M` / `3.90M`), while Treatment B ran `8.2%` faster sequentially (`51.49s` vs. `56.08s`, `dumdict` `2.0×` faster), cut `UnitRoute` (`768c` truncated / `10,386c` full → `70c`) and `v1` expanded hovers (`-32%` to `-49%`), and wrote `0` scratch files vs. Control A's `13` hand-rolled probe scripts (`84.3 KB`) — while Control A's upfront 4-route matrix and 3-layer consumer probe beat Treatment B on wall time and `syncretism.ts`, directly driving our v5 generic-return `Omit`/`Pick`, `--verbosity`, and `eval --file` improvements. See **[Benchmarks & Field Notes](./docs/benchmarks.md)** for full numbers on both [`better-gh`](./docs/benchmarks.md#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring) and [`texteater`](./docs/benchmarks.md#case-study-2-texteater-137-route-generated-unit-type-algebra).
 
 ---
 
@@ -166,7 +166,7 @@ Effect v4 users can also consume `Typeprobe` and `TypeprobeLive` directly from `
 
 - **[CLI Reference](./docs/cli.md)** — commands, flags, smart defaults, exit codes, and compact vs JSON schemas.
 - **[Testing Library (`typeprobe/testing`)](./docs/testing.md)** — async test assertions, cursor completion locks, readability rules, and Effect v4 service usage.
-- **[Benchmarks & Field Notes](./docs/benchmarks.md)** — blinded A/B protocol, 4-arm `better-gh` data, honest tradeoffs, and real failure modes that shaped v5.
+- **[Benchmarks & Field Notes](./docs/benchmarks.md)** — blinded A/B protocol, verified `better-gh` and `texteater` case studies, honest tradeoffs, and failure modes that shaped v5.
 - **[Type-Craft & Monorepo Guide](./docs/type-craft.md)** — practical type-authoring rules, `CodecLike` wrappers, Bun workspaces, `@effect/tsgo`, and CI wiring.
 - **[Architecture & Compiler Model](./docs/architecture.md)** — TS7 virtual FS overlays, binary resolution order, lazy TS6 cost worker, and single-binary compilation.
 

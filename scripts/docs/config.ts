@@ -59,12 +59,16 @@ export const PAGES: readonly PageDef[] = [
 		section: "Evidence",
 		title: "Benchmarks & Field Notes — typeprobe v5",
 		description:
-			"Blinded A/B protocol, verified 4-arm better-gh Effect v4 GraphQL schema results, honest tradeoffs, and real failure modes that shaped typeprobe v5.",
+			"Blinded A/B protocol, verified better-gh and texteater monorepo case studies, honest tradeoffs, and real failure modes that shaped typeprobe v5.",
 		subItems: [
 			{ label: "Evaluation Protocol", href: "./benchmarks.html#evaluation-protocol" },
 			{
 				label: "better-gh Case Study",
 				href: "./benchmarks.html#case-study-1-better-gh-effect-v4-graphql-schema-codegen-client-wiring",
+			},
+			{
+				label: "texteater Case Study",
+				href: "./benchmarks.html#case-study-2-texteater-137-route-generated-unit-type-algebra",
 			},
 			{
 				label: "Field Notes",
@@ -86,6 +90,10 @@ export const PAGES: readonly PageDef[] = [
 			"Type-craft patterns, stopping rules, CodecLike wrappers, Bun workspaces, conditional package exports, @effect/tsgo, and CI gates.",
 		subItems: [
 			{ label: "The 6 Rules", href: "./type-craft.html#the-6-type-craft-stopping-rules" },
+			{
+				label: "Verification Patterns",
+				href: "./type-craft.html#verification-patterns-typeprobe-eval",
+			},
 			{ label: "Monorepo Integration", href: "./type-craft.html#monorepo-integration" },
 		],
 	},

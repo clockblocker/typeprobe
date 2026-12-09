@@ -1437,17 +1437,18 @@ export function makeTypeprobeService(): {
 						let alternatives: HoverResult["alternatives"];
 
 						if (entry.parsed.kind === "name") {
-							const cands = nearbyCandidates(absFile, {
-								line: entry.parsed.line,
-								query: entry.parsed.name,
-								strict: true,
-							});
+							const nameTarget = entry.parsed;
 							const found = lookupName(
 								sourceFile,
-								entry.parsed.name,
-								entry.parsed.line,
-								entry.parsed.file,
-								cands,
+								nameTarget.name,
+								nameTarget.line,
+								nameTarget.file,
+								() =>
+									nearbyCandidates(absFile, {
+										line: nameTarget.line,
+										query: nameTarget.name,
+										strict: true,
+									}),
 							);
 							const nameNode = getNameNode(found.node);
 							position = nameNode.getStart(sourceFile);
@@ -1696,6 +1697,8 @@ export function makeTypeprobeService(): {
 							});
 						}
 
+						let dedupCountForFile = 0;
+
 						// Follow barrel re-exports (`export { ... } from ...`, `export * from ...`, `export * as Ns from ...`)
 						if (followReExports && sourceFile.statements.some(isExportDeclaration)) {
 							const modSym = await project.checker.getSymbolAtLocation(sourceFile);
@@ -1723,6 +1726,7 @@ export function makeTypeprobeService(): {
 									),
 								);
 								const visitedModules = new Set<string>([fileKey]);
+								let deduplicatedReExports = 0;
 
 								const auditModuleReExports = async (
 									moduleSymbol: TsSymbol,
@@ -1776,9 +1780,12 @@ export function makeTypeprobeService(): {
 											const nsKey = normPathKey(nsFile);
 											if (
 												isNodeModulesPath(nsFile) ||
-												auditedFileSet.has(nsKey) ||
 												visitedModules.has(nsKey)
 											) {
+												continue;
+											}
+											if (auditedFileSet.has(nsKey)) {
+												deduplicatedReExports++;
 												continue;
 											}
 											visitedModules.add(nsKey);
@@ -1795,6 +1802,7 @@ export function makeTypeprobeService(): {
 
 										// Collect unique declaration kinds (preserving merged value+type symbols while deduping overloads)
 										const seenKindsForSym = new Set<string>();
+										let symDeduped = false;
 										for (const handle of declHandles) {
 											const rawDeclFile = path.resolve(handle.path);
 											let realDeclFile = rawDeclFile;
@@ -1810,7 +1818,10 @@ export function makeTypeprobeService(): {
 											if (isNodeModulesPath(realDeclFile)) continue;
 											if (declFileKey === fileKey) continue;
 											// Skip symbols whose defining file is already being audited in this run
-											if (auditedFileSet.has(declFileKey)) continue;
+											if (auditedFileSet.has(declFileKey)) {
+												symDeduped = true;
+												continue;
+											}
 
 											const [declNode, declSf] = await Promise.all([
 												handle.resolve(),
@@ -1880,10 +1891,16 @@ export function makeTypeprobeService(): {
 												metrics,
 											});
 										}
+										if (symDeduped && seenKindsForSym.size === 0) {
+											deduplicatedReExports++;
+										}
 									}
 								};
 
 								await auditModuleReExports(modSym, "", true);
+								if (deduplicatedReExports > 0) {
+									dedupCountForFile = deduplicatedReExports;
+								}
 							}
 						}
 
@@ -1973,6 +1990,9 @@ export function makeTypeprobeService(): {
 								: {}),
 							symbols,
 							totals,
+							...(dedupCountForFile > 0
+								? { deduplicatedReExports: dedupCountForFile }
+								: {}),
 							...(combinedCost ? { combinedCost } : {}),
 							...(checkCost ? { checkCost } : {}),
 							...(checkBreakdown ? { checkBreakdown } : {}),
@@ -1999,9 +2019,7 @@ export function makeTypeprobeService(): {
 
 		const rules: ReadabilityRules = {
 			noAny: true,
-			...(options.maxTypeChars !== undefined && options.maxTypeChars > 0
-				? { maxChars: options.maxTypeChars }
-				: {}),
+			...(options.maxTypeChars !== undefined ? { maxChars: options.maxTypeChars } : {}),
 			...(options.allow?.length ? { allow: options.allow } : {}),
 		};
 
@@ -2071,9 +2089,12 @@ export function makeTypeprobeService(): {
 							(options.readable &&
 								(issue.rule === "utility-type" ||
 									issue.rule === "object-intersection" ||
-									issue.rule === "truncation")) ||
+									issue.rule === "truncation" ||
+									issue.rule === "oversized")) ||
 							(options.noAny && issue.rule === "any-leak") ||
-							(options.maxTypeChars !== undefined && issue.rule === "oversized");
+							(options.maxTypeChars !== undefined &&
+								options.maxTypeChars > 0 &&
+								issue.rule === "oversized");
 						if (gateApplies) {
 							violations.push({
 								file: symFile,
@@ -3135,7 +3156,8 @@ export function makeTypeprobeService(): {
 								(i) =>
 									i.rule === "utility-type" ||
 									i.rule === "object-intersection" ||
-									i.rule === "truncation",
+									i.rule === "truncation" ||
+									i.rule === "oversized",
 							),
 						);
 					const anyFailed =
@@ -3242,17 +3264,18 @@ export function makeTypeprobeService(): {
 						let position: number;
 
 						if (entry.parsed.kind === "name") {
-							const cands = nearbyCandidates(absFile, {
-								line: entry.parsed.line,
-								query: entry.parsed.name,
-								strict: true,
-							});
+							const nameTarget = entry.parsed;
 							const found = lookupName(
 								sourceFile,
-								entry.parsed.name,
-								entry.parsed.line,
-								entry.parsed.file,
-								cands,
+								nameTarget.name,
+								nameTarget.line,
+								nameTarget.file,
+								() =>
+									nearbyCandidates(absFile, {
+										line: nameTarget.line,
+										query: nameTarget.name,
+										strict: true,
+									}),
 							);
 							const nameNode = getNameNode(found.node);
 							const startPos = nameNode.getStart(sourceFile);

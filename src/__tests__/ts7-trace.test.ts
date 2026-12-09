@@ -1,0 +1,491 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { resolveTs7Executable } from "../core/ts7-exe.ts";
+import { parseTs7TraceEvents, type RawTraceEvent, runTs7Trace } from "../core/ts7-trace.ts";
+import { TimeoutError, TRACE_TIMEOUT_HINT } from "../errors.ts";
+
+const repoRoot = path.resolve(import.meta.dir, "..", "..");
+
+describe("parseTs7TraceEvents large-trace optimizations", () => {
+	test("with top: 2 and hotspots across 5 files only invokes readFile for top files", () => {
+		const baseDir = path.resolve("/repo");
+		const files = [1, 2, 3, 4, 5].map((n) => path.join(baseDir, "src", `f${n}.ts`));
+		const sources = new Map<string, string>(
+			files.map((file, idx) => [
+				file,
+				`export const header${idx + 1} = 1;\nexport const hot${idx + 1} = compute${idx + 1}(input);\n`,
+			]),
+		);
+
+		const posOf = (file: string, needle: string) => {
+			const text = sources.get(file)!;
+			return text.indexOf(needle);
+		};
+
+		// Intentionally unordered trace events across 5 files:
+		// f1: 100ms, f2: 80ms, f3: 50ms, f4: 20ms (with overlapping nested AST event), f5: 10ms
+		const events: RawTraceEvent[] = [
+			{ pid: 1, tid: 1, ph: "X", name: "checkSourceFiles", ts: 0, dur: 260_000 },
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 1_000,
+				dur: 10_000,
+				args: {
+					path: files[4]!,
+					pos: posOf(files[4]!, "compute5"),
+					end: posOf(files[4]!, "compute5") + 15,
+				},
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 12_000,
+				dur: 50_000,
+				args: {
+					path: files[2]!,
+					pos: posOf(files[2]!, "compute3"),
+					end: posOf(files[2]!, "compute3") + 15,
+				},
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 65_000,
+				dur: 100_000,
+				args: {
+					path: files[0]!,
+					pos: posOf(files[0]!, "compute1"),
+					end: posOf(files[0]!, "compute1") + 15,
+				},
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkVariableDeclaration",
+				ts: 170_000,
+				dur: 20_000,
+				args: {
+					path: files[3]!,
+					pos: posOf(files[3]!, "export const hot4"),
+					end: posOf(files[3]!, "export const hot4") + 36,
+				},
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 170_500,
+				dur: 19_500,
+				args: {
+					path: files[3]!,
+					pos: posOf(files[3]!, "compute4"),
+					end: posOf(files[3]!, "compute4") + 15,
+				},
+			},
+			{
+				pid: 1,
+				tid: 1,
+				ph: "X",
+				name: "checkExpression",
+				ts: 195_000,
+				dur: 80_000,
+				args: {
+					path: files[1]!,
+					pos: posOf(files[1]!, "compute2"),
+					end: posOf(files[1]!, "compute2") + 15,
+				},
+			},
+		];
+
+		const readCalls: string[] = [];
+		const parsed = parseTs7TraceEvents(events, {
+			baseDir,
+			groupDepth: 2,
+			top: 2,
+			minMs: 1,
+			readFile: (p) => {
+				readCalls.push(p);
+				return sources.get(p);
+			},
+		});
+
+		expect(readCalls).toEqual([files[0]!, files[1]!]);
+		expect(parsed.hotspots).toHaveLength(2);
+		expect(parsed.hotspots[0]).toMatchObject({
+			file: "src/f1.ts",
+			line: 2,
+			event: "checkExpression",
+			ms: 100,
+			snippet: "export const hot1 = compute1(input);",
+		});
+		expect(parsed.hotspots[1]).toMatchObject({
+			file: "src/f2.ts",
+			line: 2,
+			event: "checkExpression",
+			ms: 80,
+			snippet: "export const hot2 = compute2(input);",
+		});
+		// 2 resolved hotspots + 3 span-deduped unread hotspots (f4's overlapping spans collapse to 1)
+		expect(parsed.totalHotspots).toBe(5);
+
+		// top: 0 reads all 5 files and returns all 5 deduplicated hotspots
+		const allReadCalls: string[] = [];
+		const unlimited = parseTs7TraceEvents(events, {
+			baseDir,
+			groupDepth: 2,
+			top: 0,
+			minMs: 1,
+			readFile: (p) => {
+				allReadCalls.push(p);
+				return sources.get(p);
+			},
+		});
+		expect(allReadCalls).toHaveLength(5);
+		expect(unlimited.hotspots).toHaveLength(5);
+		expect(unlimited.totalHotspots).toBe(5);
+	});
+
+	test("stops after 1 file when top 2 hotspots are both in the hottest file, and handles equal-ms tie-breaking", () => {
+		const baseDir = path.resolve("/repo");
+		const f1 = path.join(baseDir, "src", "a.ts");
+		const f2 = path.join(baseDir, "src", "b.ts");
+		const f3 = path.join(baseDir, "src", "c.ts");
+		const f1Text = "const x = heavyA();\nconst y = heavyB();\n";
+		const f2Text = "const z = mid();\n";
+		const f3Text = "const w = low();\n";
+
+		const readCalls: string[] = [];
+		const parsed = parseTs7TraceEvents(
+			[
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 0,
+					dur: 120_000,
+					args: {
+						path: f1,
+						pos: f1Text.indexOf("heavyA"),
+						end: f1Text.indexOf("heavyA") + 8,
+					},
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 120_000,
+					dur: 90_000,
+					args: {
+						path: f1,
+						pos: f1Text.indexOf("heavyB"),
+						end: f1Text.indexOf("heavyB") + 8,
+					},
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 210_000,
+					dur: 50_000,
+					args: { path: f2, pos: 10, end: 15 },
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 260_000,
+					dur: 10_000,
+					args: { path: f3, pos: 10, end: 15 },
+				},
+			],
+			{
+				baseDir,
+				groupDepth: 2,
+				top: 2,
+				minMs: 1,
+				readFile: (p) => {
+					readCalls.push(p);
+					if (p === f1) return f1Text;
+					if (p === f2) return f2Text;
+					return f3Text;
+				},
+			},
+		);
+
+		expect(readCalls).toEqual([f1]);
+		expect(parsed.hotspots.map((h) => [h.file, h.line, h.ms])).toEqual([
+			["src/a.ts", 1, 120],
+			["src/a.ts", 2, 90],
+		]);
+		expect(parsed.totalHotspots).toBe(4);
+
+		// Equal duration across 3 files: only a.ts and b.ts are read when top: 2
+		const tieReads: string[] = [];
+		const tied = parseTs7TraceEvents(
+			[
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 0,
+					dur: 50_000,
+					args: { path: f3, pos: 0, end: 5 },
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 0,
+					dur: 50_000,
+					args: { path: f1, pos: 0, end: 5 },
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 0,
+					dur: 50_000,
+					args: { path: f2, pos: 0, end: 5 },
+				},
+			],
+			{
+				baseDir,
+				groupDepth: 2,
+				top: 2,
+				minMs: 1,
+				readFile: (p) => {
+					tieReads.push(p);
+					return "const v = 1;\n";
+				},
+			},
+		);
+		expect(tieReads).toEqual([f1, f2]);
+		expect(tied.hotspots.map((h) => h.file)).toEqual(["src/a.ts", "src/b.ts"]);
+		expect(tied.totalHotspots).toBe(3);
+	});
+
+	test("line snippet extraction works identically with LF and CRLF line endings", () => {
+		const baseDir = path.resolve("/repo");
+		const targetFile = path.join(baseDir, "src", "endings.ts");
+		const longExpr = `export const veryLongLine = computeSomething(${"x".repeat(90)});`;
+		const lines = [
+			"export const first = 1;",
+			"   export const target = heavyCall(arg1, arg2);   ",
+			longExpr,
+			"export const last = 4;",
+		];
+
+		const lfSource = `\uFEFF${lines.join("\n")}\n`;
+		const crlfSource = `\uFEFF${lines.join("\r\n")}\r\n`;
+
+		const runWithSource = (source: string) => {
+			const clean = source.startsWith("\uFEFF") ? source.slice(1) : source;
+			const targetPos = clean.indexOf("heavyCall");
+			const longPos = clean.indexOf("computeSomething");
+			const lastPos = clean.indexOf("last");
+			const events: RawTraceEvent[] = [
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 0,
+					dur: 60_000,
+					args: { path: targetFile, pos: targetPos, end: targetPos + 21 },
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 60_000,
+					dur: 40_000,
+					args: { path: targetFile, pos: longPos, end: longPos + 30 },
+				},
+				{
+					pid: 1,
+					tid: 1,
+					ph: "X",
+					name: "checkExpression",
+					ts: 100_000,
+					dur: 20_000,
+					args: { path: targetFile, pos: lastPos, end: lastPos + 4 },
+				},
+			];
+			return parseTs7TraceEvents(events, {
+				baseDir,
+				groupDepth: 2,
+				top: 10,
+				minMs: 1,
+				readFile: (p) => (p === targetFile ? source : undefined),
+			});
+		};
+
+		const lfParsed = runWithSource(lfSource);
+		const crlfParsed = runWithSource(crlfSource);
+
+		expect(crlfParsed.hotspots).toEqual(lfParsed.hotspots);
+		expect(lfParsed.hotspots).toEqual([
+			{
+				file: "src/endings.ts",
+				line: 2,
+				column: 26,
+				event: "checkExpression",
+				ms: 60,
+				snippet: "export const target = heavyCall(arg1, arg2);",
+			},
+			{
+				file: "src/endings.ts",
+				line: 3,
+				column: 29,
+				event: "checkExpression",
+				ms: 40,
+				snippet: `${longExpr.slice(0, 99).trimEnd()}…`,
+			},
+			{
+				file: "src/endings.ts",
+				line: 4,
+				column: 14,
+				event: "checkExpression",
+				ms: 20,
+				snippet: "export const last = 4;",
+			},
+		]);
+		for (const h of crlfParsed.hotspots) {
+			expect(h.snippet).not.toContain("\r");
+			expect(h.snippet).not.toContain("\n");
+		}
+	});
+});
+
+describe("runTs7Trace timing and timeout hint", () => {
+	test("returns totalWallMs >= wallCheckMs on a small temp project", async () => {
+		const compiler = resolveTs7Executable(repoRoot);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-trace-timing-"));
+		try {
+			const tsconfigPath = path.join(tmpDir, "tsconfig.json");
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				tsconfigPath,
+				JSON.stringify(
+					{
+						compilerOptions: {
+							target: "ES2022",
+							module: "ESNext",
+							moduleResolution: "Bundler",
+							strict: true,
+							skipLibCheck: true,
+							noEmit: true,
+						},
+						include: ["src"],
+					},
+					null,
+					2,
+				),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "index.ts"),
+				'export interface User { readonly id: string; readonly name: string }\nexport const greet = (u: User): string => "hi " + u.name;\n',
+			);
+
+			const result = await runTs7Trace(compiler, {
+				projectFile: tsconfigPath,
+				rootDir: tmpDir,
+				groupDepth: 2,
+				top: 10,
+				minMs: 0,
+			});
+
+			expect(typeof result.totalWallMs).toBe("number");
+			expect(result.totalWallMs).toBeGreaterThanOrEqual(0);
+			expect(result.totalWallMs!).toBeGreaterThanOrEqual(result.wallCheckMs);
+			expect(result.wallCheckMs).toBeGreaterThanOrEqual(0);
+			expect(result.totalFiles).toBeGreaterThanOrEqual(1);
+			expect(result.passed).toBe(true);
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
+
+	test("throws TimeoutError with TRACE_TIMEOUT_HINT when TS7 --generateTrace times out", async () => {
+		const compiler = resolveTs7Executable(repoRoot);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-trace-timeout-"));
+		try {
+			const tsconfigPath = path.join(tmpDir, "tsconfig.json");
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				tsconfigPath,
+				JSON.stringify(
+					{
+						compilerOptions: {
+							target: "ES2022",
+							module: "ESNext",
+							moduleResolution: "Bundler",
+							strict: true,
+							skipLibCheck: true,
+							noEmit: true,
+						},
+						include: ["src"],
+					},
+					null,
+					2,
+				),
+			);
+			const dRef = "$" + "{D}";
+			const aRef = "$" + "{A}";
+			const bRef = "$" + "{B}";
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "bomb.ts"),
+				[
+					'type D = "0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9";',
+					`type N3 = \`${dRef}${dRef}${dRef}\`;`,
+					`type Cross<A extends string, B extends string> = A extends any ? B extends any ? \`${aRef}:${bRef}\` : never : never;`,
+					"export type Boom = Cross<N3, N3>;",
+					'export const trigger: Boom = "000:000" as Boom;',
+					"",
+				].join("\n"),
+			);
+
+			let caught: unknown;
+			try {
+				await runTs7Trace(compiler, {
+					projectFile: tsconfigPath,
+					rootDir: tmpDir,
+					groupDepth: 2,
+					top: 10,
+					minMs: 0,
+					timeoutMs: 300,
+				});
+			} catch (err) {
+				caught = err;
+			}
+
+			expect(caught).toBeInstanceOf(TimeoutError);
+			const timeoutErr = caught as TimeoutError;
+			expect(timeoutErr.operation).toBe("TS7 --generateTrace");
+			expect(timeoutErr.hint).toBe(TRACE_TIMEOUT_HINT);
+			expect(timeoutErr.message).toContain("TS7 --generateTrace");
+			expect(timeoutErr.message).not.toContain("candidate type");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
+});

@@ -1,4 +1,4 @@
-import { CompilerError, DEFAULT_TIMEOUT_HINT, TimeoutError } from "../errors.ts";
+import { COST_TIMEOUT_HINT, CompilerError, DEFAULT_TIMEOUT_HINT, TimeoutError } from "../errors.ts";
 import type { CostMeasureCoreOptions, CostMeasureResult, CostPosition } from "./cost-ts6-core.ts";
 
 export type { CostMeasureResult, CostPosition };
@@ -8,6 +8,7 @@ declare const __TYPEPROBE_TS6_WORKER__: string | undefined;
 export interface CostMeasureOptions extends CostMeasureCoreOptions {
 	readonly timeoutMs?: number;
 	readonly timeoutLabel?: string;
+	readonly timeoutHint?: string;
 }
 
 export interface Ts6CostSession {
@@ -145,11 +146,17 @@ export function createTs6CostSession(): Ts6CostSession {
 				if (!req) return;
 				pending.delete(id);
 				const sec = Math.max(0.1, Math.round((timeoutMs / 1000) * 10) / 10);
+				const isCostScan = opLabel === "audit --cost" || opLabel === "hover --cost";
+				const hint =
+					options?.timeoutHint ?? (isCostScan ? COST_TIMEOUT_HINT : DEFAULT_TIMEOUT_HINT);
+				const message = isCostScan
+					? `Type-check timed out after ${sec}s during ${opLabel} (single-threaded TS6 cost engine).`
+					: `Type-check timed out after ${sec}s during ${opLabel} — likely combinatorial/union explosion in a candidate type.`;
 				const timeoutErr = new TimeoutError({
 					operation: opLabel,
 					timeoutSeconds: sec,
-					message: `Type-check timed out after ${sec}s during ${opLabel} — likely combinatorial/union explosion in a candidate type.`,
-					hint: DEFAULT_TIMEOUT_HINT,
+					message,
+					hint,
 				});
 				teardownWorker(timeoutErr);
 				reject(timeoutErr);

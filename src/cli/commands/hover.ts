@@ -93,7 +93,7 @@ export const hoverCommand = Command.make(
 		readable: Flag.Boolean("readable").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Gate: exit 1 if any hovered type has readability issues (utility-type, object-intersection, truncation; issues and metrics are always reported).",
+				"Gate: exit 1 if any hovered type has readability issues (utility-type, object-intersection, truncation, oversized hover wall; issues and metrics are always reported).",
 			),
 		),
 		noAny: Flag.Boolean("no-any").pipe(
@@ -191,7 +191,8 @@ export const hoverCommand = Command.make(
 						(i) =>
 							i.rule === "utility-type" ||
 							i.rule === "object-intersection" ||
-							i.rule === "truncation",
+							i.rule === "truncation" ||
+							i.rule === "oversized",
 					).length ?? 0),
 				0,
 			);

@@ -25,6 +25,8 @@ export interface ReadabilityRules {
 	readonly noAny?: boolean;
 	/**
 	 * Flag printed types whose length exceeds `maxChars` characters.
+	 * Defaults to `DEFAULT_MAX_READABLE_CHARS` (16,384) to catch extreme hover walls;
+	 * pass `0` to disable.
 	 */
 	readonly maxChars?: number;
 	/**
@@ -32,6 +34,8 @@ export interface ReadabilityRules {
 	 */
 	readonly allow?: readonly string[];
 }
+
+export const DEFAULT_MAX_READABLE_CHARS = 16_384;
 
 export const DEFAULT_UTILITY_TYPES: readonly string[] = [
 	"Omit",
@@ -75,16 +79,31 @@ function scanTypeTokens(text: string): Token[] {
 	const tokens: Token[] = [];
 	const templates: number[] = [];
 	let braceDepth = 0;
+	let lastEnd = -1;
 
 	for (;;) {
 		let kind = scanner.scan();
 		if (kind === SyntaxKind.EndOfFile) break;
+
+		let start = scanner.getTokenStart();
+		let end = scanner.getTokenEnd();
+		if (end <= lastEnd || end <= start) {
+			const nextPos = Math.max(lastEnd, start, end) + 1;
+			if (nextPos >= text.length) break;
+			scanner.resetTokenState(nextPos);
+			lastEnd = nextPos;
+			continue;
+		}
+		lastEnd = end;
 
 		if (kind === SyntaxKind.OpenBraceToken) {
 			braceDepth++;
 		} else if (kind === SyntaxKind.CloseBraceToken) {
 			if (templates.at(-1) === braceDepth) {
 				kind = scanner.reScanTemplateToken(false);
+				start = scanner.getTokenStart();
+				end = scanner.getTokenEnd();
+				if (end > lastEnd) lastEnd = end;
 				if (kind === SyntaxKind.TemplateTail) templates.pop();
 			} else {
 				braceDepth = Math.max(0, braceDepth - 1);
@@ -92,9 +111,6 @@ function scanTypeTokens(text: string): Token[] {
 		} else if (kind === SyntaxKind.TemplateHead) {
 			templates.push(braceDepth);
 		}
-
-		const start = scanner.getTokenStart();
-		const end = scanner.getTokenEnd();
 
 		if (kind === SyntaxKind.GreaterThanGreaterThanToken) {
 			tokens.push(
@@ -329,19 +345,22 @@ function findTruncationIssues(text: string, tokens: readonly Token[]): Readabili
 	return issues;
 }
 
-function isBroadIndexKeyToken(tok: Token): boolean {
+function isIdiomaticRecordKeyToken(tok: Token): boolean {
 	return (
 		tok.kind === SyntaxKind.StringKeyword ||
 		tok.kind === SyntaxKind.NumberKeyword ||
 		tok.kind === SyntaxKind.SymbolKeyword ||
+		tok.kind === SyntaxKind.StringLiteral ||
+		tok.kind === SyntaxKind.NumericLiteral ||
+		tok.kind === SyntaxKind.NoSubstitutionTemplateLiteral ||
 		(tok.kind === SyntaxKind.Identifier && tok.text === "PropertyKey")
 	);
 }
 
 /**
  * Exempt `Readonly<Record<K, V>>` when `K` is a broad index key (`string`, `number`,
- * `symbol`, `PropertyKey`, or a union thereof) because TypeScript prints readonly
- * index-signature dictionaries in this idiomatic form.
+ * `symbol`, `PropertyKey`), a closed literal-key union (`"a" | "b"`), or a union thereof,
+ * because TypeScript prints readonly dictionary/lookup maps in this concise idiomatic form.
  */
 function isReadonlyBroadRecord(
 	tokens: readonly Token[],
@@ -389,7 +408,7 @@ function isReadonlyBroadRecord(
 			s++;
 			e--;
 		}
-		return e === s + 1 && isBroadIndexKeyToken(tokens[s]!);
+		return e === s + 1 && isIdiomaticRecordKeyToken(tokens[s]!);
 	});
 }
 
@@ -588,13 +607,15 @@ function isCallableMemberName(tok: Token): boolean {
 /**
  * If `tokens[start..end)` begins with a function, arrow, call, construct, or method
  * signature (`[mods] [name] [?] [<...>] (...) (: | =>) ReturnType`), return the
- * token index where `ReturnType` begins. Otherwise return `undefined`.
+ * parameter list token bounds (`paramOpen`, `paramClose`) and `retStart`.
  */
-function findFunctionReturnStart(
+function findFunctionSignatureParts(
 	tokens: readonly Token[],
 	start: number,
 	end: number,
-): number | undefined {
+):
+	| { readonly paramOpen: number; readonly paramClose: number; readonly retStart: number }
+	| undefined {
 	let cur = start;
 	let sawFunctionKeyword = false;
 	while (cur < end && FN_DECL_MODIFIERS.has(tokens[cur]!.text)) {
@@ -652,7 +673,197 @@ function findFunctionReturnStart(
 	if (sep.kind !== SyntaxKind.ColonToken && sep.kind !== SyntaxKind.EqualsGreaterThanToken) {
 		return undefined;
 	}
-	return closeParen + 2;
+	return { paramOpen: cur, paramClose: closeParen, retStart: closeParen + 2 };
+}
+
+function findFunctionReturnStart(
+	tokens: readonly Token[],
+	start: number,
+	end: number,
+): number | undefined {
+	return findFunctionSignatureParts(tokens, start, end)?.retStart;
+}
+
+function isSimpleNamedTypeRef(
+	tokens: readonly Token[],
+	start: number,
+	end: number,
+	flaggedUtilities: ReadonlySet<string>,
+): boolean {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (s >= e || tokens[s]!.kind !== SyntaxKind.Identifier) return false;
+	if (flaggedUtilities.has(tokens[s]!.text)) return false;
+	let cur = s + 1;
+	while (cur + 1 < e && tokens[cur]!.kind === SyntaxKind.DotToken) {
+		if (tokens[cur + 1]!.kind !== SyntaxKind.Identifier) return false;
+		cur += 2;
+	}
+	if (cur === e) return true;
+	if (tokens[cur]!.kind === SyntaxKind.LessThanToken) {
+		const close = findMatchingClose(tokens, cur);
+		if (close !== e - 1) return false;
+		for (let i = cur + 1; i < close; i++) {
+			const k = tokens[i]!.kind;
+			if (k === SyntaxKind.OpenBraceToken || k === SyntaxKind.AmpersandToken) return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+function isConcisePickKeyUnion(tokens: readonly Token[], start: number, end: number): boolean {
+	const parts = splitTopLevel(tokens, start, end, SyntaxKind.BarToken);
+	if (parts.length === 0) return false;
+	return parts.every(([pStart, pEnd]) => {
+		const [s, e] = unwrapParens(tokens, pStart, pEnd);
+		if (e === s + 1) {
+			const k = tokens[s]!.kind;
+			return (
+				k === SyntaxKind.StringLiteral ||
+				k === SyntaxKind.NumericLiteral ||
+				k === SyntaxKind.NoSubstitutionTemplateLiteral
+			);
+		}
+		return false;
+	});
+}
+
+function isConcisePick(
+	tokens: readonly Token[],
+	nameIdx: number,
+	closeIdx: number,
+	flaggedUtilities: ReadonlySet<string>,
+): boolean {
+	if (tokens[nameIdx]?.text !== "Pick") return false;
+	const args = splitTopLevel(tokens, nameIdx + 2, closeIdx, SyntaxKind.CommaToken);
+	if (args.length !== 2) return false;
+	const [targetS, targetE] = args[0]!;
+	const [keyS, keyE] = args[1]!;
+	return (
+		isSimpleNamedTypeRef(tokens, targetS, targetE, flaggedUtilities) &&
+		isConcisePickKeyUnion(tokens, keyS, keyE)
+	);
+}
+
+/**
+ * Collect byte offsets of concise `Pick<NamedType, "a" | "b">` usages that appear
+ * inside function/method parameter lists (where `Pick<State, "k1" | "k2">` is an
+ * idiomatic structural slice constraint rather than an expanded hover leak).
+ */
+function collectConciseParamPickOffsets(
+	tokens: readonly Token[],
+	flaggedUtilities: ReadonlySet<string>,
+): Set<number> {
+	const offsets = new Set<number>();
+	if (tokens.length === 0) return offsets;
+
+	const scanParamRange = (start: number, end: number): void => {
+		for (let i = start; i < end; i++) {
+			const tok = tokens[i]!;
+			if (
+				tok.kind === SyntaxKind.Identifier &&
+				tok.text === "Pick" &&
+				tokens[i + 1]?.kind === SyntaxKind.LessThanToken &&
+				tokens[i - 1]?.kind !== SyntaxKind.DotToken
+			) {
+				const close = findMatchingClose(tokens, i + 1);
+				if (
+					close > i + 1 &&
+					close < end &&
+					isConcisePick(tokens, i, close, flaggedUtilities)
+				) {
+					offsets.add(tok.start);
+					i = close;
+					continue;
+				}
+			}
+			// Do not treat return types of nested callback parameters as parameter-level Picks
+			const nestedFn = findFunctionSignatureParts(tokens, i, end);
+			if (nestedFn) {
+				scanParamRange(nestedFn.paramOpen + 1, nestedFn.paramClose);
+				i = nestedFn.paramClose;
+			}
+		}
+	};
+
+	const visitRange = (rawStart: number, rawEnd: number): void => {
+		const [start, end] = unwrapParens(tokens, rawStart, rawEnd);
+		if (start >= end) return;
+
+		const fnParts = findFunctionSignatureParts(tokens, start, end);
+		if (fnParts) {
+			scanParamRange(fnParts.paramOpen + 1, fnParts.paramClose);
+			visitRange(fnParts.retStart, end);
+			return;
+		}
+
+		const unionParts = splitTopLevel(tokens, start, end, SyntaxKind.BarToken);
+		if (unionParts.length > 1) {
+			for (const [uStart, uEnd] of unionParts) visitRange(uStart, uEnd);
+			return;
+		}
+		const interParts = splitTopLevel(tokens, start, end, SyntaxKind.AmpersandToken);
+		if (interParts.length > 1) {
+			for (const [aStart, aEnd] of interParts) visitRange(aStart, aEnd);
+			return;
+		}
+
+		for (let i = start; i < end; i++) {
+			const tok = tokens[i]!;
+			if (tok.kind === SyntaxKind.OpenBraceToken) {
+				const closeBrace = findMatchingClose(tokens, i);
+				if (closeBrace > i && closeBrace < end) {
+					const members = splitTopLevel(
+						tokens,
+						i + 1,
+						closeBrace,
+						SyntaxKind.SemicolonToken,
+					);
+					for (const [mStart, mEnd] of members) {
+						if (mStart >= mEnd) continue;
+						const mFn = findFunctionSignatureParts(tokens, mStart, mEnd);
+						if (mFn) {
+							scanParamRange(mFn.paramOpen + 1, mFn.paramClose);
+							visitRange(mFn.retStart, mEnd);
+							continue;
+						}
+						const colonIdx = findTopLevelToken(
+							tokens,
+							mStart,
+							mEnd,
+							SyntaxKind.ColonToken,
+						);
+						if (colonIdx >= 0 && colonIdx + 1 < mEnd) {
+							visitRange(colonIdx + 1, mEnd);
+						}
+					}
+					i = closeBrace;
+					continue;
+				}
+			}
+			if (
+				tok.kind === SyntaxKind.OpenParenToken ||
+				tok.kind === SyntaxKind.OpenBracketToken ||
+				tok.kind === SyntaxKind.LessThanToken
+			) {
+				const close = findMatchingClose(tokens, i);
+				if (close > i && close < end) {
+					for (const [elemS, elemE] of splitTopLevel(
+						tokens,
+						i + 1,
+						close,
+						SyntaxKind.CommaToken,
+					)) {
+						visitRange(elemS, elemE);
+					}
+					i = close;
+				}
+			}
+		}
+	};
+
+	visitRange(0, tokens.length);
+	return offsets;
 }
 
 /**
@@ -767,6 +978,123 @@ function collectReturnUtilityOffsets(tokens: readonly Token[]): Set<number> {
 	return offsets;
 }
 
+const MAX_ANY_EXCERPT_CHARS = 80;
+
+const CLOSE_TO_OPEN = new Map<SyntaxKind, SyntaxKind>([
+	[SyntaxKind.CloseBraceToken, SyntaxKind.OpenBraceToken],
+	[SyntaxKind.CloseParenToken, SyntaxKind.OpenParenToken],
+	[SyntaxKind.CloseBracketToken, SyntaxKind.OpenBracketToken],
+	[SyntaxKind.GreaterThanToken, SyntaxKind.LessThanToken],
+]);
+
+/**
+ * Build a compact surrounding context excerpt (~40-80 chars) around an `any` token
+ * so agents immediately see which property, parameter, or generic argument leaked `any`.
+ */
+function formatAnyLeakExcerpt(
+	printed: string,
+	tokens: readonly Token[],
+	anyIdx: number,
+): string | undefined {
+	const anyTok = tokens[anyIdx]!;
+	let startIdx = anyIdx;
+	let sawColon = false;
+	const backStack: SyntaxKind[] = [];
+	const openedUnmatched: SyntaxKind[] = [];
+
+	for (let i = anyIdx - 1; i >= 0; i--) {
+		const tok = tokens[i]!;
+		if (anyTok.start - tok.start > 96 && sawColon) break;
+		const matchingOpen = CLOSE_TO_OPEN.get(tok.kind);
+		if (matchingOpen !== undefined) {
+			backStack.push(matchingOpen);
+			startIdx = i;
+			continue;
+		}
+		if (backStack.length > 0) {
+			if (tok.kind === backStack.at(-1)) backStack.pop();
+			startIdx = i;
+			continue;
+		}
+		if (tok.kind === SyntaxKind.SemicolonToken || tok.kind === SyntaxKind.CloseBraceToken) {
+			break;
+		}
+		if (tok.kind === SyntaxKind.OpenBraceToken) {
+			break;
+		}
+		if (tok.kind === SyntaxKind.ColonToken) {
+			sawColon = true;
+			startIdx = i;
+			continue;
+		}
+		if (tok.kind === SyntaxKind.CommaToken) {
+			if (sawColon) break;
+			startIdx = i;
+			continue;
+		}
+		const matchingClose = OPEN_TO_CLOSE.get(tok.kind);
+		if (matchingClose !== undefined) {
+			if (sawColon) break;
+			// Include enclosing generic wrapper like `Record<string, any>` or `Array<any>`
+			if (tok.kind === SyntaxKind.LessThanToken) {
+				openedUnmatched.push(matchingClose);
+				startIdx = i;
+				if (i > 0 && tokens[i - 1]!.kind === SyntaxKind.Identifier) {
+					startIdx = i - 1;
+				}
+				continue;
+			}
+			break;
+		}
+		if (tok.kind === SyntaxKind.EqualsToken && sawColon) break;
+		startIdx = i;
+	}
+
+	let endIdx = anyIdx;
+	const fwdStack: SyntaxKind[] = [...openedUnmatched];
+	for (let i = anyIdx + 1; i < tokens.length; i++) {
+		const tok = tokens[i]!;
+		if (tok.end - anyTok.end > 64 && fwdStack.length === 0) break;
+		const closeKind = OPEN_TO_CLOSE.get(tok.kind);
+		if (closeKind !== undefined) {
+			fwdStack.push(closeKind);
+			endIdx = i;
+			continue;
+		}
+		if (fwdStack.length > 0 && tok.kind === fwdStack.at(-1)) {
+			fwdStack.pop();
+			endIdx = i;
+			continue;
+		}
+		if (
+			fwdStack.length === 0 &&
+			(tok.kind === SyntaxKind.SemicolonToken ||
+				tok.kind === SyntaxKind.CommaToken ||
+				tok.kind === SyntaxKind.CloseBraceToken ||
+				tok.kind === SyntaxKind.CloseParenToken ||
+				tok.kind === SyntaxKind.CloseBracketToken ||
+				tok.kind === SyntaxKind.GreaterThanToken)
+		) {
+			break;
+		}
+		endIdx = i;
+	}
+
+	const rawSpan = singleLine(printed.slice(tokens[startIdx]!.start, tokens[endIdx]!.end));
+	if (rawSpan.length === 0 || rawSpan === "any") return undefined;
+	if (rawSpan.length <= MAX_ANY_EXCERPT_CHARS) return rawSpan;
+
+	// Window around `any` so the leaked keyword stays visible inside long clauses
+	const relOffset = singleLine(printed.slice(tokens[startIdx]!.start, anyTok.start)).length;
+	const beforeBudget = 44;
+	const afterBudget = MAX_ANY_EXCERPT_CHARS - beforeBudget - 5;
+	const sliceStart = Math.max(0, relOffset - beforeBudget);
+	const sliceEnd = Math.min(rawSpan.length, relOffset + 3 + afterBudget);
+	const prefix = sliceStart > 0 ? "…" : "";
+	const suffix = sliceEnd < rawSpan.length ? "…" : "";
+	return `${prefix}${rawSpan.slice(sliceStart, sliceEnd).trim()}${suffix}`;
+}
+
 function formatIssueExcerpt(spanText: string): string {
 	const flat = singleLine(spanText);
 	if (flat.length <= MAX_ISSUE_EXCERPT_CHARS) return flat;
@@ -796,6 +1124,7 @@ export function typeReadabilityIssues(
 	const typeParams = collectTypeParameters(tokens);
 	const taggedErrorReadonlyOffsets = collectTaggedErrorReadonlyOffsets(tokens);
 	const returnUtilityOffsets = collectReturnUtilityOffsets(tokens);
+	const conciseParamPickOffsets = collectConciseParamPickOffsets(tokens, flaggedUtilities);
 
 	// Track flagged byte ranges per rule so nested duplicates aren't double-reported
 	const utilityRanges: Array<readonly [number, number]> = [];
@@ -808,11 +1137,14 @@ export function typeReadabilityIssues(
 		const tok = tokens[i]!;
 
 		if (noAny && tok.kind === SyntaxKind.AnyKeyword) {
+			const excerpt = formatAnyLeakExcerpt(printed, tokens, i);
 			issues.push({
 				rule: "any-leak",
 				text: "any",
 				offset: tok.start,
-				message: "Printed type leaks `any`, weakening type safety.",
+				message: excerpt
+					? `Printed type leaks \`any\` in \`${excerpt}\`, weakening type safety.`
+					: "Printed type leaks `any`, weakening type safety.",
 			});
 		}
 
@@ -834,7 +1166,8 @@ export function typeReadabilityIssues(
 				tokens[i - 1]?.kind !== SyntaxKind.DotToken &&
 				!exemptGenericParam &&
 				!isReadonlyBroadRecord(tokens, i, close) &&
-				!taggedErrorReadonlyOffsets.has(tok.start)
+				!taggedErrorReadonlyOffsets.has(tok.start) &&
+				!conciseParamPickOffsets.has(tok.start)
 			) {
 				const spanText = printed.slice(tok.start, tokens[close]!.end);
 				issues.push({
@@ -892,13 +1225,22 @@ export function typeReadabilityIssues(
 		checkIntersectionSlice(0, tokens.length);
 	}
 
-	// 3. Oversized printed type wall check
-	if (maxChars !== undefined && maxChars > 0 && printed.length > maxChars) {
+	// 3. Oversized printed type wall check (explicit maxChars, or default 16 KB hover-wall guard unless maxChars === 0)
+	if (maxChars !== undefined) {
+		if (maxChars > 0 && printed.length > maxChars) {
+			issues.push({
+				rule: "oversized",
+				text: `${printed.slice(0, 48)}...`,
+				offset: 0,
+				message: `Printed type is ${printed.length} chars, exceeding maxChars limit ${maxChars}.`,
+			});
+		}
+	} else if (printed.length > DEFAULT_MAX_READABLE_CHARS) {
 		issues.push({
 			rule: "oversized",
 			text: `${printed.slice(0, 48)}...`,
 			offset: 0,
-			message: `Printed type is ${printed.length} chars, exceeding maxChars limit ${maxChars}.`,
+			message: `Printed type is ${printed.length.toLocaleString("en-US")} chars (hover wall > ${DEFAULT_MAX_READABLE_CHARS.toLocaleString("en-US")} chars); simplify or annotate with a named type/interface (override via --max-type-chars).`,
 		});
 	}
 

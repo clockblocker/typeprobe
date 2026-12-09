@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { CompilerError, DEFAULT_TIMEOUT_HINT, TimeoutError } from "../errors.ts";
+import { CompilerError, TimeoutError, TRACE_TIMEOUT_HINT } from "../errors.ts";
 import type {
 	CompilerInfo,
 	TraceDirectoryRollup,
@@ -53,6 +53,36 @@ function roundMs(us: number): number {
 function roundPct(part: number, total: number): number {
 	if (total <= 0) return 0;
 	return Math.round((part / total) * 1000) / 10;
+}
+
+function extractTrimmedLine(text: string, starts: readonly number[], lineIndex: number): string {
+	const start = starts[lineIndex];
+	if (start === undefined) return "";
+	const end = starts[lineIndex + 1] ?? text.length;
+	return text.slice(start, end).trim();
+}
+
+function compareHotspots(a: TraceHotspot, b: TraceHotspot): number {
+	return b.ms - a.ms || a.file.localeCompare(b.file) || a.line - b.line;
+}
+
+function countSpanDedupedHotspots(
+	items: readonly { readonly pos: number; readonly end: number }[],
+): number {
+	if (items.length <= 1) return items.length;
+	const sorted = [...items].sort((a, b) => a.pos - b.pos || b.end - a.end);
+	let count = 0;
+	let curEnd = -1;
+	for (const item of sorted) {
+		const end = Math.max(item.pos, item.end);
+		if (count === 0 || item.pos > curEnd) {
+			count++;
+			curEnd = end;
+		} else if (end > curEnd) {
+			curEnd = end;
+		}
+	}
+	return count;
 }
 
 function normKey(p: string): string {
@@ -269,74 +299,125 @@ export function parseTs7TraceEvents(
 	}));
 	const files = top > 0 && mappedFiles.length > top ? mappedFiles.slice(0, top) : mappedFiles;
 
-	// 3. Map byte offsets (`pos`/`end`) to 1-based `file:line:col` + line snippet, deduplicating nested AST chains on the same line
-	const sourceCache = new Map<
-		string,
-		{
-			readonly text: string;
-			readonly starts: readonly number[];
-			readonly lines: readonly string[];
-		} | null
-	>();
-	const getCachedSource = (filePath: string) => {
-		const k = normKey(filePath);
-		if (sourceCache.has(k)) return sourceCache.get(k) ?? undefined;
-		const raw = readSource(filePath);
-		if (raw === undefined) {
-			sourceCache.set(k, null);
-			return undefined;
-		}
-		const clean = stripBom(raw);
-		const entry = {
-			text: clean,
-			starts: lineStarts(clean),
-			lines: clean.split(/\r?\n/),
-		};
-		sourceCache.set(k, entry);
-		return entry;
-	};
-
-	const bestByFileLine = new Map<
-		string,
-		{ readonly hotspot: TraceHotspot; readonly span: number }
-	>();
+	// 3. Group raw hotspots by file and process descending by max duration so `top > 0` skips reading non-top files from disk
+	interface FileHotspotGroup {
+		readonly filePath: string;
+		readonly relFile: string;
+		maxDurUs: number;
+		maxMs: number;
+		readonly items: RawHotspot[];
+	}
+	const groupsByKey = new Map<string, FileHotspotGroup>();
 	for (const h of rawHotspots) {
-		const src = getCachedSource(h.filePath);
-		let line = 1;
-		let column = 1;
-		let snippet: string | undefined;
-		if (src) {
-			const clampedPos = Math.max(0, Math.min(h.pos, src.text.length));
-			const lc = positionAt(src.starts, clampedPos);
-			line = lc.line + 1;
-			column = lc.character + 1;
-			const rawLine = (src.lines[lc.line] ?? "").trim();
-			if (rawLine.length > 0) {
-				snippet = rawLine.length > 100 ? `${rawLine.slice(0, 99).trimEnd()}…` : rawLine;
+		const key = normKey(h.filePath);
+		const existing = groupsByKey.get(key);
+		if (existing) {
+			existing.items.push(h);
+			if (h.durUs > existing.maxDurUs) {
+				existing.maxDurUs = h.durUs;
+				existing.maxMs = roundMs(h.durUs);
 			}
-		}
-		const ms = roundMs(h.durUs);
-		const span = Math.max(0, h.end - h.pos);
-		const relFile = relDisplay(h.filePath, baseDir);
-		const lineKey = `${normKey(h.filePath)}:${line}`;
-		const candidate: TraceHotspot = {
-			file: relFile,
-			line,
-			column,
-			event: h.event,
-			ms,
-			...(snippet ? { snippet } : {}),
-		};
-		const prev = bestByFileLine.get(lineKey);
-		if (!prev || ms > prev.hotspot.ms || (ms >= prev.hotspot.ms * 0.95 && span < prev.span)) {
-			bestByFileLine.set(lineKey, { hotspot: candidate, span });
+		} else {
+			groupsByKey.set(key, {
+				filePath: h.filePath,
+				relFile: relDisplay(h.filePath, baseDir),
+				maxDurUs: h.durUs,
+				maxMs: roundMs(h.durUs),
+				items: [h],
+			});
 		}
 	}
 
-	const allHotspots = [...bestByFileLine.values()]
-		.map((v) => v.hotspot)
-		.sort((a, b) => b.ms - a.ms || a.file.localeCompare(b.file) || a.line - b.line);
-	const hotspots = top > 0 && allHotspots.length > top ? allHotspots.slice(0, top) : allHotspots;
+	const fileGroups = [...groupsByKey.values()].sort(
+		(a, b) => b.maxMs - a.maxMs || a.relFile.localeCompare(b.relFile),
+	);
+
+	const topHotspots: TraceHotspot[] = [];
+	let totalHotspots = 0;
+
+	for (let i = 0; i < fileGroups.length; i++) {
+		const group = fileGroups[i]!;
+		if (top > 0 && topHotspots.length >= top) {
+			const cutoff = topHotspots[top - 1]!;
+			if (
+				group.maxMs < cutoff.ms ||
+				(group.maxMs === cutoff.ms && group.relFile.localeCompare(cutoff.file) > 0)
+			) {
+				for (let j = i; j < fileGroups.length; j++) {
+					totalHotspots += countSpanDedupedHotspots(fileGroups[j]!.items);
+				}
+				break;
+			}
+		}
+
+		group.items.sort(
+			(a, b) => b.durUs - a.durUs || Math.max(0, a.end - a.pos) - Math.max(0, b.end - b.pos),
+		);
+
+		const raw = readSource(group.filePath);
+		const clean = raw !== undefined ? stripBom(raw) : undefined;
+		const starts = clean !== undefined ? lineStarts(clean) : undefined;
+
+		const bestByLine = new Map<
+			number,
+			{ readonly hotspot: TraceHotspot; readonly span: number }
+		>();
+		for (const h of group.items) {
+			let line = 1;
+			let column = 1;
+			let lineIndex = 0;
+			if (clean !== undefined && starts !== undefined) {
+				const clampedPos = Math.max(0, Math.min(h.pos, clean.length));
+				const lc = positionAt(starts, clampedPos);
+				lineIndex = lc.line;
+				line = lc.line + 1;
+				column = lc.character + 1;
+			}
+			const ms = roundMs(h.durUs);
+			const span = Math.max(0, h.end - h.pos);
+			const prev = bestByLine.get(line);
+			if (
+				prev &&
+				!(ms > prev.hotspot.ms || (ms >= prev.hotspot.ms * 0.95 && span < prev.span))
+			) {
+				continue;
+			}
+			let snippet: string | undefined;
+			if (clean !== undefined && starts !== undefined) {
+				const rawLine = extractTrimmedLine(clean, starts, lineIndex);
+				if (rawLine.length > 0) {
+					snippet = rawLine.length > 100 ? `${rawLine.slice(0, 99).trimEnd()}…` : rawLine;
+				}
+			}
+			bestByLine.set(line, {
+				hotspot: {
+					file: group.relFile,
+					line,
+					column,
+					event: h.event,
+					ms,
+					...(snippet ? { snippet } : {}),
+				},
+				span,
+			});
+		}
+
+		totalHotspots += bestByLine.size;
+		for (const entry of bestByLine.values()) {
+			topHotspots.push(entry.hotspot);
+		}
+		if (top > 0) {
+			topHotspots.sort(compareHotspots);
+			if (topHotspots.length > top) {
+				topHotspots.length = top;
+			}
+		}
+	}
+
+	if (top <= 0) {
+		topHotspots.sort(compareHotspots);
+	}
+	const hotspots = topHotspots;
 
 	const limitEvents: TraceLimitSummary[] = [...limitCounts.entries()]
 		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -346,7 +427,7 @@ export function parseTs7TraceEvents(
 		wallCheckMs: roundMs(wallCheckUs),
 		cpuCheckMs: roundMs(cpuCheckUs),
 		totalFiles: allFiles.length,
-		totalHotspots: allHotspots.length,
+		totalHotspots,
 		directories,
 		files,
 		hotspots,
@@ -370,6 +451,7 @@ export async function runTs7Trace(
 		readonly timeoutMs?: number;
 	},
 ): Promise<TraceOutput> {
+	const startedAt = performance.now();
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "typeprobe-trace-"));
 	const args = ["--noEmit"];
 	if (options.projectFile) {
@@ -403,8 +485,8 @@ export async function runTs7Trace(
 				throw new TimeoutError({
 					operation: "TS7 --generateTrace",
 					timeoutSeconds: sec,
-					message: `Type-check timed out after ${sec}s during trace — likely combinatorial/union explosion or very large project.`,
-					hint: DEFAULT_TIMEOUT_HINT,
+					message: `TS7 --generateTrace timed out after ${sec}s before finishing trace generation.`,
+					hint: TRACE_TIMEOUT_HINT,
 				});
 			}
 			const tracePathCheck = path.join(tmpDir, "trace.json");
@@ -448,12 +530,14 @@ export async function runTs7Trace(
 			parsed.totalFiles === 0 ? readSolutionConfigHint(options.projectFile) : undefined;
 		const passed =
 			options.maxCheckMs !== undefined ? parsed.wallCheckMs <= options.maxCheckMs : true;
+		const totalWallMs = Math.round((performance.now() - startedAt) * 10) / 10;
 
 		return {
 			compiler,
 			project: options.projectFile ?? options.rootDir,
 			groupDepth: options.groupDepth,
 			wallCheckMs: parsed.wallCheckMs,
+			totalWallMs,
 			cpuCheckMs: parsed.cpuCheckMs,
 			totalFiles: parsed.totalFiles,
 			totalHotspots: parsed.totalHotspots,

@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { nearbyCandidates } from "../core/candidates.ts";
+import { collectIdentifiers, nearbyCandidates } from "../core/candidates.ts";
 import { resolveAuditInputs } from "../core/entrypoints.ts";
 import { parseTargetArg } from "../core/target.ts";
 import { resolveTextColumn } from "../core/text-target.ts";
 import { parseTs7TraceEvents, type RawTraceEvent } from "../core/ts7-trace.ts";
 import {
 	computeTypeMetrics,
+	DEFAULT_MAX_READABLE_CHARS,
 	DEFAULT_UTILITY_TYPES,
 	hasAnyLeak,
 	singleLine,
@@ -68,6 +69,25 @@ describe("typeReadabilityIssues", () => {
 		expect(typeReadabilityIssues('type Picked<T> = Pick<T, "id">')).toEqual([]);
 		expect(typeReadabilityIssues('type Mapper<T> = (x: T) => Omit<T, "id">')).toEqual([]);
 
+		// Concise Pick<NamedType, "a" | "b"> in function parameter positions is exempt
+		expect(
+			typeReadabilityIssues('(state: Pick<AppState, "threads" | "activeThreadId">): number'),
+		).toEqual([]);
+		expect(
+			typeReadabilityIssues(
+				'interface Store { select(state: Pick<Ns.AppState, "id">): string; }',
+			),
+		).toEqual([]);
+		// Return-side Pick, standalone Pick, and anonymous-object param Pick are STILL flagged
+		expect(
+			typeReadabilityIssues('(state: Pick<AppState, "threads">): Pick<AppState, "threads">'),
+		).toHaveLength(1);
+		expect(
+			typeReadabilityIssues('(state: Pick<{ a: number; b: string }, "a">): void'),
+		).toHaveLength(1);
+		expect(typeReadabilityIssues('Pick<User, "id">')).toHaveLength(1);
+		expect(typeReadabilityIssues('type Foo = Pick<User, "id">')).toHaveLength(1);
+
 		// Generic Partial/Required/Readonly/Record in return positions stay exempt
 		expect(typeReadabilityIssues("<T>(x: T): Partial<T>")).toEqual([]);
 		expect(typeReadabilityIssues("<T>(x: T): Required<T>")).toEqual([]);
@@ -77,12 +97,14 @@ describe("typeReadabilityIssues", () => {
 		).toEqual([]);
 	});
 
-	test("exempts Readonly<Record<K, V>> for broad index keys while still flagging Readonly<User> and narrow Records", () => {
+	test("exempts Readonly<Record<K, V>> for broad and closed literal keys while still flagging Readonly<User> and nested leaks", () => {
 		expect(typeReadabilityIssues("Readonly<Record<string, string>>")).toEqual([]);
 		expect(typeReadabilityIssues("Readonly<Record<number, unknown>>")).toEqual([]);
 		expect(typeReadabilityIssues("Readonly<Record<symbol, boolean>>")).toEqual([]);
 		expect(typeReadabilityIssues("Readonly<Record<PropertyKey, string>>")).toEqual([]);
 		expect(typeReadabilityIssues("Readonly<Record<string | number, string>>")).toEqual([]);
+		expect(typeReadabilityIssues('Readonly<Record<"a" | "b", string>>')).toEqual([]);
+		expect(typeReadabilityIssues("Readonly<Record<1 | 2, boolean>>")).toEqual([]);
 
 		// Still flag Readonly<User> and other unresolved utility types
 		const readonlyUser = typeReadabilityIssues("Readonly<User>");
@@ -90,16 +112,18 @@ describe("typeReadabilityIssues", () => {
 		expect(readonlyUser[0]!.rule).toBe("utility-type");
 		expect(readonlyUser[0]!.text).toBe("Readonly<User>");
 
-		// Narrow finite-key Records wrapped in Readonly<...> are still flagged
-		const readonlyLiteralRecord = typeReadabilityIssues('Readonly<Record<"a" | "b", string>>');
-		expect(readonlyLiteralRecord).toHaveLength(1);
-		expect(readonlyLiteralRecord[0]!.rule).toBe("utility-type");
-
 		// Nested unresolved utility types inside the value position are still flagged
 		const nestedUtility = typeReadabilityIssues('Readonly<Record<string, Omit<User, "id">>>');
 		expect(nestedUtility).toHaveLength(1);
 		expect(nestedUtility[0]!.rule).toBe("utility-type");
 		expect(nestedUtility[0]!.text).toBe('Omit<User, "id">');
+
+		const nestedLiteralUtility = typeReadabilityIssues(
+			'Readonly<Record<"a" | "b", Omit<User, "id">>>',
+		);
+		expect(nestedLiteralUtility).toHaveLength(1);
+		expect(nestedLiteralUtility[0]!.rule).toBe("utility-type");
+		expect(nestedLiteralUtility[0]!.text).toBe('Omit<User, "id">');
 	});
 
 	test("exempts Effect Data.TaggedError printed shapes while still catching real leaks inside or outside", () => {
@@ -234,11 +258,32 @@ describe("typeReadabilityIssues", () => {
 		expect(typeReadabilityIssues('"... 3 more ..."')).toEqual([]);
 	});
 
-	test("flags any leaks when noAny is enabled and oversized types when maxChars is set", () => {
+	test("flags any leaks with compact context excerpts when noAny is enabled and oversized hover walls", () => {
 		expect(typeReadabilityIssues("Record<string, any>")).toEqual([]);
 		const anyIssues = typeReadabilityIssues("Record<string, any>", { noAny: true });
 		expect(anyIssues).toHaveLength(1);
 		expect(anyIssues[0]!.rule).toBe("any-leak");
+		expect(anyIssues[0]!.text).toBe("any");
+		expect(anyIssues[0]!.message).toContain("Record<string, any>");
+		expect(
+			typeReadabilityIssues("Record<string, any>", { noAny: true, allow: ["any"] }),
+		).toEqual([]);
+
+		const propAny = typeReadabilityIssues(
+			"{ readonly id: string; readonly payload: any; readonly ok: boolean }",
+			{ noAny: true },
+		);
+		expect(propAny).toHaveLength(1);
+		expect(propAny[0]!.message).toContain("readonly payload: any");
+
+		const paramAny = typeReadabilityIssues("(x: string, data: any) => void", { noAny: true });
+		expect(paramAny).toHaveLength(1);
+		expect(paramAny[0]!.message).toContain("data: any");
+
+		const bareAny = typeReadabilityIssues("any", { noAny: true });
+		expect(bareAny).toHaveLength(1);
+		expect(bareAny[0]!.message).toBe("Printed type leaks `any`, weakening type safety.");
+
 		expect(hasAnyLeak("Record<string, any>")).toBe(true);
 		expect(hasAnyLeak('"any"')).toBe(false);
 
@@ -249,6 +294,14 @@ describe("typeReadabilityIssues", () => {
 		expect(bigIssues.find((i) => i.rule === "oversized")?.message).toContain(
 			"exceeding maxChars limit 10",
 		);
+
+		// Extreme hover walls (> DEFAULT_MAX_READABLE_CHARS) are flagged by default unless maxChars: 0
+		const hoverWall = `{ ${Array.from({ length: 800 }, (_, i) => `readonly field${i}: string`).join("; ")} }`;
+		expect(hoverWall.length).toBeGreaterThan(DEFAULT_MAX_READABLE_CHARS);
+		const wallIssues = typeReadabilityIssues(hoverWall);
+		expect(wallIssues.some((i) => i.rule === "oversized")).toBe(true);
+		expect(wallIssues.find((i) => i.rule === "oversized")?.message).toContain("hover wall");
+		expect(typeReadabilityIssues(hoverWall, { maxChars: 0 })).toEqual([]);
 		expect(DEFAULT_UTILITY_TYPES).toContain("Omit");
 	});
 
@@ -671,6 +724,89 @@ describe("target parsing, text targets, candidates, and package entrypoints", ()
 		);
 	});
 
+	test("collectIdentifiers and scanTypeTokens terminate cleanly on # inside regex literals", () => {
+		const trickySource = [
+			"const r1 = /^[^\\s\\p{Cc}\\\\#]+$/u;",
+			"const r2 = /[#]/g;",
+			"export type OrchestrationV2ThreadStreamItem = { id: string };",
+			"// trailing hash #",
+		].join("\n");
+		const ids = collectIdentifiers(trickySource);
+		expect(ids.some((id) => id.name === "OrchestrationV2ThreadStreamItem")).toBe(true);
+		expect(ids.some((id) => id.name === "")).toBe(false);
+
+		// Trailing bare `#` at EOF and `#]` inside type text must never hang scanTypeTokens
+		expect(collectIdentifiers("const a = 1; #")).toHaveLength(1);
+		expect(typeReadabilityIssues("typeof /[#]/u; #")).toEqual([]);
+	});
+
+	test("renderAuditCompact explains deduplicated barrel re-exports and defaults compact sort to chars desc", () => {
+		const auditOut: AuditOutput = {
+			compiler: { name: "typescript", version: "7.0.2", exePath: "tsc", source: "project" },
+			files: [
+				{
+					file: "src/barrel.ts",
+					symbols: [],
+					deduplicatedReExports: 4,
+					totals: { symbols: 0, issues: 0, chars: 0, nodes: 0, maxDepth: 0, maxUnion: 0 },
+				},
+				{
+					file: "src/defs.ts",
+					symbols: [
+						{
+							name: "Small",
+							kind: "type",
+							exported: true,
+							line: 1,
+							column: 13,
+							signature: "type Small = string",
+							issues: [],
+							metrics: {
+								chars: 19,
+								nodes: 2,
+								depth: 0,
+								unionMembers: 0,
+								intersections: 0,
+							},
+						},
+						{
+							name: "Larger",
+							kind: "type",
+							exported: true,
+							line: 2,
+							column: 13,
+							signature: "type Larger = { a: string; b: number; c: boolean }",
+							issues: [],
+							metrics: {
+								chars: 50,
+								nodes: 8,
+								depth: 1,
+								unionMembers: 0,
+								intersections: 0,
+							},
+						},
+					],
+					totals: {
+						symbols: 2,
+						issues: 0,
+						chars: 69,
+						nodes: 10,
+						maxDepth: 1,
+						maxUnion: 0,
+					},
+				},
+			],
+			passed: true,
+			violations: [],
+		};
+		const compact = renderAuditCompact(auditOut);
+		expect(compact).toContain("0 symbols (4 re-exports deduped)");
+		expect(compact).toContain("(barrel file: 4 re-exports already audited in defining files)");
+		expect(compact).not.toContain("no exported declarations");
+		// Compact mode defaults to chars desc even when symbols.length <= top
+		expect(compact.indexOf("- Larger")).toBeLessThan(compact.indexOf("- Small"));
+	});
+
 	test("nearbyCandidates uses TS7 scanner and skips comments and strings", () => {
 		const tmp = path.join(os.tmpdir(), `tp-cand-${Date.now()}.ts`);
 		fs.writeFileSync(
@@ -957,5 +1093,9 @@ describe("parseTs7TraceEvents & renderTraceCompact", () => {
 			"packages/a/src/slow.ts:2:22 [checkExpression, 49ms]: export const heavy = computeBigUnion(input);",
 		);
 		expect(compact).toContain("FAILED: --max-check-ms gate (wall 120ms > 50ms)");
+		const compactWithTotal = renderTraceCompact({ ...traceOut, totalWallMs: 420.5 });
+		expect(compactWithTotal).toContain(
+			"check wall 120ms | total 420.5ms | cpu 180ms | 3 files",
+		);
 	});
 });

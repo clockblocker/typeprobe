@@ -94,11 +94,31 @@ function getDiskLibDir(): string | null {
 interface CachedProgram {
 	readonly program: TS6.Program;
 	readonly files: Map<string, string>;
+	readonly sourceFilesByNormPath: ReadonlyMap<string, TS6.SourceFile>;
 	readonly costs: WeakMap<TS6.Node, TypeCost>;
 }
 
+export interface Ts6ProgramCacheStats {
+	readonly size: number;
+	readonly created: number;
+}
+
 const programCache = new Map<string, CachedProgram>();
-const MAX_CACHED_PROGRAMS = 8;
+const diskLibTextCache = new Map<string, string | null>();
+const MAX_CACHED_PROGRAMS = 16;
+let programCreateCount = 0;
+
+function normalizePathKey(filePath: string): string {
+	const resolved = path.resolve(filePath).replace(/\\/g, "/");
+	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function findSourceFile(cached: CachedProgram, fileAbs: string): TS6.SourceFile | undefined {
+	return (
+		cached.program.getSourceFile(fileAbs) ??
+		cached.sourceFilesByNormPath.get(normalizePathKey(fileAbs))
+	);
+}
 
 function fileStatSig(filePath: string): string | undefined {
 	try {
@@ -164,8 +184,13 @@ function createLibAwareHost(
 			!origFileExists(fileName)
 		) {
 			if (diskLibDir) {
-				const diskFile = path.join(diskLibDir, base);
-				if (fs.existsSync(diskFile)) return fs.readFileSync(diskFile, "utf8");
+				let cachedText = diskLibTextCache.get(base);
+				if (cachedText === undefined) {
+					const diskFile = path.join(diskLibDir, base);
+					cachedText = fs.existsSync(diskFile) ? fs.readFileSync(diskFile, "utf8") : null;
+					diskLibTextCache.set(base, cachedText);
+				}
+				if (cachedText !== null) return cachedText;
 			}
 			return embeddedLibs?.get(base);
 		}
@@ -240,19 +265,46 @@ function getCachedProgram(
 	if (tsconfigPath && fs.existsSync(tsconfigPath) && fs.statSync(tsconfigPath).isDirectory()) {
 		tsconfigPath = path.join(tsconfigPath, "tsconfig.json");
 	}
+	const hasTsconfig = Boolean(tsconfigPath && fs.existsSync(tsconfigPath));
 	const hasVirtual = Boolean(virtualFiles && virtualFiles.size > 0);
-	const key = `${tsconfigPath ?? ""}\0${entryFileAbs}\0${isolated ? "iso" : "full"}`;
+	const normTsconfig = tsconfigPath ? normalizePathKey(tsconfigPath) : "";
+	const tsconfigFullKey = !isolated && hasTsconfig ? `${normTsconfig}\0full` : undefined;
+	const entryKey = `${normTsconfig}\0${normalizePathKey(entryFileAbs)}\0${isolated ? "iso" : "full"}`;
 
-	const existing = hasVirtual ? undefined : programCache.get(key);
-	if (existing && isCacheFresh(existing)) {
-		programCache.delete(key);
-		programCache.set(key, existing);
-		return existing;
+	let staleOldProgram: TS6.Program | undefined;
+	if (!hasVirtual) {
+		if (tsconfigFullKey) {
+			const shared = programCache.get(tsconfigFullKey);
+			if (shared) {
+				if (isCacheFresh(shared)) {
+					if (findSourceFile(shared, entryFileAbs)) {
+						programCache.delete(tsconfigFullKey);
+						programCache.set(tsconfigFullKey, shared);
+						return shared;
+					}
+					staleOldProgram = shared.program;
+				} else {
+					staleOldProgram = shared.program;
+					programCache.delete(tsconfigFullKey);
+				}
+			}
+		}
+		const existing = programCache.get(entryKey);
+		if (existing) {
+			if (isCacheFresh(existing)) {
+				programCache.delete(entryKey);
+				programCache.set(entryKey, existing);
+				return existing;
+			}
+			staleOldProgram = existing.program;
+			programCache.delete(entryKey);
+		}
 	}
 
 	let rootNames: string[];
 	let options: TS6.CompilerOptions;
-	if (!tsconfigPath || !fs.existsSync(tsconfigPath)) {
+	let storeKey = entryKey;
+	if (!hasTsconfig || !tsconfigPath) {
 		options = {
 			target: ts.ScriptTarget.ES2024,
 			module: ts.ModuleKind.ESNext,
@@ -301,25 +353,29 @@ function getCachedProgram(
 		if (isolated) {
 			rootNames = [entryFileAbs];
 		} else {
-			const normEntry = entryFileAbs.replace(/\\/g, "/").toLowerCase();
-			const hasEntry = parsed.fileNames.some(
-				(f) => f.replace(/\\/g, "/").toLowerCase() === normEntry,
-			);
+			const normEntry = normalizePathKey(entryFileAbs);
+			const hasEntry = parsed.fileNames.some((f) => normalizePathKey(f) === normEntry);
 			rootNames = hasEntry ? parsed.fileNames : [...parsed.fileNames, entryFileAbs];
+			if (hasEntry && tsconfigFullKey) {
+				storeKey = tsconfigFullKey;
+			}
 		}
 	}
 
 	const host = createLibAwareHost(ts, options, embeddedLibs, diskLibDir, virtualFiles);
+	programCreateCount += 1;
 	const program = ts.createProgram({
 		rootNames,
 		options,
 		host,
-		oldProgram: existing?.program,
+		oldProgram: staleOldProgram,
 	});
 	program.getTypeChecker();
 
 	const files = new Map<string, string>();
+	const sourceFilesByNormPath = new Map<string, TS6.SourceFile>();
 	for (const sf of program.getSourceFiles()) {
+		sourceFilesByNormPath.set(normalizePathKey(sf.fileName), sf);
 		if (!sf.fileName.startsWith(VIRTUAL_LIB_DIR)) {
 			const sig = fileStatSig(sf.fileName);
 			if (sig) files.set(sf.fileName, sig);
@@ -330,9 +386,15 @@ function getCachedProgram(
 		if (sig) files.set(tsconfigPath, sig);
 	}
 
-	const entry: CachedProgram = { program, files, costs: new WeakMap() };
+	const entry: CachedProgram = {
+		program,
+		files,
+		sourceFilesByNormPath,
+		costs: new WeakMap(),
+	};
 	if (!hasVirtual) {
-		programCache.set(key, entry);
+		programCache.delete(storeKey);
+		programCache.set(storeKey, entry);
 		if (programCache.size > MAX_CACHED_PROGRAMS) {
 			const oldest = programCache.keys().next().value;
 			if (oldest) programCache.delete(oldest);
@@ -485,7 +547,7 @@ export async function measureTs6PositionCostsDirect(
 		virtualMap,
 		options?.isolated,
 	);
-	const sourceFile = cached.program.getSourceFile(entryFileAbs);
+	const sourceFile = findSourceFile(cached, entryFileAbs);
 	if (!sourceFile) {
 		throw new CompilerError({
 			message: `TS6 cost counter could not load source file: ${entryFileAbs}`,
@@ -509,13 +571,8 @@ export async function measureTs6PositionCostsDirect(
 	const resolvePosSourceFile = (posFile?: string): TS6.SourceFile | undefined => {
 		if (!posFile) return sourceFile;
 		const abs = path.resolve(cwd, posFile);
-		const direct = cached.program.getSourceFile(abs);
-		if (direct) return direct;
-		const norm = abs.replace(/\\/g, "/").toLowerCase();
-		const byNorm = cached.program
-			.getSourceFiles()
-			.find((sf) => path.resolve(sf.fileName).replace(/\\/g, "/").toLowerCase() === norm);
-		if (byNorm) return byNorm;
+		const fast = findSourceFile(cached, abs);
+		if (fast) return fast;
 		const realNorm = safeRealNorm(abs);
 		return cached.program.getSourceFiles().find((sf) => safeRealNorm(sf.fileName) === realNorm);
 	};
@@ -551,17 +608,25 @@ export async function measureTs6PositionCostsDirect(
 		const uniqueNodes = [...new Set(nodes.filter((n): n is TS6.Node => n !== undefined))].sort(
 			(a, b) => a.pos - b.pos || a.end - b.end || a.kind - b.kind,
 		);
-		const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
-		const startInst = checker.getInstantiationCount();
-		const startTypes = checker.getTypeCount();
-		for (const node of uniqueNodes) {
-			forceEvaluateNodeType(ts, checker, node);
+		if (uniqueNodes.length === 0) {
+			combined = { instantiations: 0, types: 0, compiler: compilerLabel };
+		} else if (uniqueNodes.length === 1) {
+			const single = cached.costs.get(uniqueNodes[0]!);
+			if (single) combined = { ...single };
 		}
-		combined = {
-			instantiations: checker.getInstantiationCount() - startInst,
-			types: checker.getTypeCount() - startTypes,
-			compiler: compilerLabel,
-		};
+		if (!combined) {
+			const checker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
+			const startInst = checker.getInstantiationCount();
+			const startTypes = checker.getTypeCount();
+			for (const node of uniqueNodes) {
+				forceEvaluateNodeType(ts, checker, node);
+			}
+			combined = {
+				instantiations: checker.getInstantiationCount() - startInst,
+				types: checker.getTypeCount() - startTypes,
+				compiler: compilerLabel,
+			};
+		}
 	}
 
 	let checkCost: TypeCost | undefined;
@@ -590,16 +655,15 @@ export async function measureTs6PositionCostsDirect(
 		};
 
 		if (options.includeCheckBreakdown && checkCost.instantiations > 0) {
-			const normFileKey = (p: string): string => {
-				const resolved = path.resolve(p).replace(/\\/g, "/");
-				return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-			};
-			const checkFileSet = new Set(checkFiles.map((sf) => normFileKey(sf.fileName)));
+			const checkFileSet = new Set(checkFiles.map((sf) => normalizePathKey(sf.fileName)));
 			const warmChecker = createFreshChecker(ts, cached.program, embeddedLibs, diskLibDir);
 
-			// Collect `Ns.Member` references so namespace imports only warm members actually referenced by checkFiles
+			// Collect referenced identifiers and `Ns.Member` accesses outside import declarations
+			// so unused imports and unreferenced namespace members are not warmed.
+			const referencedIdentifiers = new Set<string>();
 			const referencedNsMembers = new Map<string, Set<string>>();
-			const collectNsRefs = (node: TS6.Node): void => {
+			const collectRefs = (node: TS6.Node): void => {
+				if (ts.isImportDeclaration(node)) return;
 				if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
 					const set = referencedNsMembers.get(node.expression.text) ?? new Set<string>();
 					set.add(node.name.text);
@@ -609,19 +673,24 @@ export async function measureTs6PositionCostsDirect(
 					set.add(node.right.text);
 					referencedNsMembers.set(node.left.text, set);
 				}
-				ts.forEachChild(node, collectNsRefs);
+				if (ts.isIdentifier(node)) {
+					referencedIdentifiers.add(node.text);
+				}
+				ts.forEachChild(node, collectRefs);
 			};
-			for (const sf of checkFiles) collectNsRefs(sf);
+			for (const sf of checkFiles) collectRefs(sf);
 
-			type WarmTask =
-				| { readonly kind: "binding"; readonly node: TS6.Node }
-				| { readonly kind: "symbol"; readonly sym: TS6.Symbol; readonly loc: TS6.Node };
+			interface WarmTask {
+				readonly sym: TS6.Symbol;
+				readonly loc: TS6.Node;
+			}
 
 			const tasksByDepFile = new Map<string, WarmTask[]>();
+			const seenSymbolsByDepFile = new Map<string, Set<TS6.Symbol>>();
 			const isLibOrSelf = (fileName: string): boolean =>
 				fileName.startsWith(VIRTUAL_LIB_DIR) ||
 				/[/\\]lib(\.[^/\\]+)?\.d\.ts$/i.test(fileName) ||
-				checkFileSet.has(normFileKey(fileName));
+				checkFileSet.has(normalizePathKey(fileName));
 
 			const resolveTargetFile = (
 				sym: TS6.Symbol,
@@ -643,6 +712,13 @@ export async function measureTs6PositionCostsDirect(
 
 			const addTask = (depFile: string | undefined, task: WarmTask): void => {
 				if (!depFile || isLibOrSelf(depFile)) return;
+				let seen = seenSymbolsByDepFile.get(depFile);
+				if (!seen) {
+					seen = new Set<TS6.Symbol>();
+					seenSymbolsByDepFile.set(depFile, seen);
+				}
+				if (seen.has(task.sym)) return;
+				seen.add(task.sym);
 				const list = tasksByDepFile.get(depFile) ?? [];
 				list.push(task);
 				tasksByDepFile.set(depFile, list);
@@ -651,12 +727,16 @@ export async function measureTs6PositionCostsDirect(
 			for (const sf of checkFiles) {
 				for (const stmt of sf.statements) {
 					if (ts.isImportDeclaration(stmt) && stmt.importClause) {
-						if (stmt.importClause.name) {
+						if (
+							stmt.importClause.name &&
+							referencedIdentifiers.has(stmt.importClause.name.text)
+						) {
 							const sym = warmChecker.getSymbolAtLocation(stmt.importClause.name);
 							if (sym) {
-								addTask(resolveTargetFile(sym).depFile, {
-									kind: "binding",
-									node: stmt.importClause.name,
+								const target = resolveTargetFile(sym);
+								addTask(target.depFile, {
+									sym: target.resolved,
+									loc: stmt.importClause.name,
 								});
 							}
 						}
@@ -672,7 +752,6 @@ export async function measureTs6PositionCostsDirect(
 										if (!usedNames.has(exp.name)) continue;
 										const target = resolveTargetFile(exp);
 										addTask(target.depFile, {
-											kind: "symbol",
 											sym: target.resolved,
 											loc: nb.name,
 										});
@@ -680,11 +759,13 @@ export async function measureTs6PositionCostsDirect(
 								}
 							} else if (ts.isNamedImports(nb)) {
 								for (const el of nb.elements) {
+									if (!referencedIdentifiers.has(el.name.text)) continue;
 									const sym = warmChecker.getSymbolAtLocation(el.name);
 									if (sym) {
-										addTask(resolveTargetFile(sym).depFile, {
-											kind: "binding",
-											node: el.name,
+										const target = resolveTargetFile(sym);
+										addTask(target.depFile, {
+											sym: target.resolved,
+											loc: el.name,
 										});
 									}
 								}
@@ -699,9 +780,10 @@ export async function measureTs6PositionCostsDirect(
 						for (const el of stmt.exportClause.elements) {
 							const sym = warmChecker.getSymbolAtLocation(el.name);
 							if (sym) {
-								addTask(resolveTargetFile(sym).depFile, {
-									kind: "binding",
-									node: el.name,
+								const target = resolveTargetFile(sym);
+								addTask(target.depFile, {
+									sym: target.resolved,
+									loc: el.name,
 								});
 							}
 						}
@@ -709,30 +791,37 @@ export async function measureTs6PositionCostsDirect(
 				}
 			}
 
-			const depCosts: ImportedCostItem[] = [];
+			// Warm each referenced imported symbol lazily without NoTruncation printing,
+			// so unused members/deep prints do not inflate attribution or burn TS6 CPU.
+			const warmImportedSymbol = (sym: TS6.Symbol, loc: TS6.Node): void => {
+				if (sym.flags & ts.SymbolFlags.Value) {
+					const t = warmChecker.getTypeOfSymbolAtLocation(sym, loc);
+					for (const sig of warmChecker.getSignaturesOfType(t, ts.SignatureKind.Call)) {
+						warmChecker.getReturnTypeOfSignature(sig);
+					}
+					for (const sig of warmChecker.getSignaturesOfType(
+						t,
+						ts.SignatureKind.Construct,
+					)) {
+						warmChecker.getReturnTypeOfSignature(sig);
+					}
+				}
+				if (sym.flags & ts.SymbolFlags.Type) {
+					warmChecker.getDeclaredTypeOfSymbol(sym);
+				}
+			};
+
+			const rawDepCosts: ImportedCostItem[] = [];
 			for (const [depFile, tasks] of tasksByDepFile) {
 				const dInstStart = warmChecker.getInstantiationCount();
 				const dTypesStart = warmChecker.getTypeCount();
 				for (const task of tasks) {
-					if (task.kind === "binding") {
-						forceEvaluateNodeType(ts, warmChecker, task.node);
-					} else {
-						const t = warmChecker.getTypeOfSymbolAtLocation(task.sym, task.loc);
-						warmChecker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
-						if (task.sym.flags & ts.SymbolFlags.Type) {
-							const dt = warmChecker.getDeclaredTypeOfSymbol(task.sym);
-							warmChecker.typeToString(
-								dt,
-								undefined,
-								ts.TypeFormatFlags.NoTruncation,
-							);
-						}
-					}
+					warmImportedSymbol(task.sym, task.loc);
 				}
 				const dInst = warmChecker.getInstantiationCount() - dInstStart;
 				const dTypes = warmChecker.getTypeCount() - dTypesStart;
 				if (dInst > 0 || dTypes > 0) {
-					depCosts.push({ file: depFile, instantiations: dInst, types: dTypes });
+					rawDepCosts.push({ file: depFile, instantiations: dInst, types: dTypes });
 				}
 			}
 
@@ -753,12 +842,6 @@ export async function measureTs6PositionCostsDirect(
 			const importedInst = Math.max(0, checkCost.instantiations - ownInst);
 			const importedTypes = Math.max(0, checkCost.types - ownTypes);
 
-			depCosts.sort(
-				(a, b) =>
-					b.instantiations - a.instantiations ||
-					b.types - a.types ||
-					a.file.localeCompare(b.file),
-			);
 			checkBreakdown = {
 				own: { instantiations: ownInst, types: ownTypes, compiler: compilerLabel },
 				imported: {
@@ -766,7 +849,7 @@ export async function measureTs6PositionCostsDirect(
 					types: importedTypes,
 					compiler: compilerLabel,
 				},
-				topImported: depCosts.filter((d) => d.instantiations > 0).slice(0, 5),
+				topImported: reconcileDepCosts(rawDepCosts, importedInst, importedTypes),
 			};
 		}
 	}
@@ -779,6 +862,91 @@ export async function measureTs6PositionCostsDirect(
 	};
 }
 
+function reconcileDepCosts(
+	rawDepCosts: readonly ImportedCostItem[],
+	importedInst: number,
+	importedTypes: number,
+): ImportedCostItem[] {
+	if (importedInst <= 0 || rawDepCosts.length === 0) return [];
+
+	const positiveInst = rawDepCosts.filter((d) => d.instantiations > 0);
+	if (positiveInst.length === 0) return [];
+
+	const totalRawInst = positiveInst.reduce((sum, d) => sum + d.instantiations, 0);
+	const totalRawTypes = positiveInst.reduce((sum, d) => sum + d.types, 0);
+
+	const scaleInst = totalRawInst > importedInst ? importedInst / totalRawInst : 1;
+	const scaleTypes =
+		importedTypes <= 0 ? 0 : totalRawTypes > importedTypes ? importedTypes / totalRawTypes : 1;
+
+	const items = positiveInst.map((d) => {
+		const exactInst = d.instantiations * scaleInst;
+		const floorInst = Math.min(importedInst, Math.floor(exactInst));
+		const exactTypes = d.types * scaleTypes;
+		const floorTypes = Math.min(importedTypes, Math.floor(exactTypes));
+		return {
+			file: d.file,
+			instantiations: floorInst,
+			types: floorTypes,
+			instRem: exactInst - floorInst,
+			typesRem: exactTypes - floorTypes,
+			rawInst: d.instantiations,
+		};
+	});
+
+	if (scaleInst < 1) {
+		let instRemainder = importedInst - items.reduce((sum, i) => sum + i.instantiations, 0);
+		if (instRemainder > 0) {
+			const byInstRem = [...items].sort(
+				(a, b) =>
+					b.instRem - a.instRem || b.rawInst - a.rawInst || a.file.localeCompare(b.file),
+			);
+			for (const item of byInstRem) {
+				if (instRemainder <= 0) break;
+				if (item.instantiations < importedInst) {
+					item.instantiations += 1;
+					instRemainder -= 1;
+				}
+			}
+		}
+	}
+
+	if (scaleTypes < 1 && importedTypes > 0) {
+		let typesRemainder = importedTypes - items.reduce((sum, i) => sum + i.types, 0);
+		if (typesRemainder > 0) {
+			const byTypesRem = [...items].sort(
+				(a, b) =>
+					b.typesRem - a.typesRem ||
+					b.rawInst - a.rawInst ||
+					a.file.localeCompare(b.file),
+			);
+			for (const item of byTypesRem) {
+				if (typesRemainder <= 0) break;
+				if (item.types < importedTypes) {
+					item.types += 1;
+					typesRemainder -= 1;
+				}
+			}
+		}
+	}
+
+	return items
+		.filter((d) => d.instantiations > 0)
+		.sort(
+			(a, b) =>
+				b.instantiations - a.instantiations ||
+				b.types - a.types ||
+				a.file.localeCompare(b.file),
+		)
+		.slice(0, 5)
+		.map(({ file, instantiations, types }) => ({ file, instantiations, types }));
+}
+
+export function getTs6ProgramCacheStats(): Ts6ProgramCacheStats {
+	return { size: programCache.size, created: programCreateCount };
+}
+
 export function clearDirectTs6CostCache(): void {
 	programCache.clear();
+	programCreateCount = 0;
 }

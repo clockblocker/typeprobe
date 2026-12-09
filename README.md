@@ -40,8 +40,11 @@ bun install && bun run build
 ```
 
 ```bash
-# Audit exports for hover walls, silent any leaks, and instantiation cost
-typeprobe audit src --readable --no-any --cost
+# Fast native-TS7 sweep (surfaces readability issues, hover walls & any leaks inline)
+typeprobe audit src
+# Deep-dive instantiation cost on a hot file (TS6), or gate CI with --strict (--readable --no-any)
+typeprobe audit src/hot.ts --cost
+typeprobe audit src --strict
 
 # Probe a type change in memory via stdin (zero scratch files, works in any TS repo)
 echo 'interface Base { id: string; secret: string } export type User = Omit<Base, "secret"> & { role: string }' | typeprobe eval --readable --cost
@@ -74,7 +77,7 @@ Run `typeprobe guide --agents-md` and drop the 3-line block into `AGENTS.md`:
 ```markdown
 ## TypeScript Inspection (`typeprobe`)
 - Use `typeprobe api <pkg> [Symbol...] [--grep <re>]` instead of grepping `node_modules/**/*.d.ts`, and `typeprobe eval --cost --no-any` (or `--completions`) via stdin instead of scratch `.ts` files or raw `tsc`.
-- Use `typeprobe audit <dir|file> --readable --no-any --cost` and `typeprobe diff HEAD --fail-on-regressions` to catch silent `any` leaks, hover walls, and instantiation budgets (keep `tsc --noEmit` for whole-repo error checking).
+- Explore fast with native TS7 (`typeprobe audit <dir>` and `typeprobe trace -p tsconfig.json`), then run targeted `typeprobe audit <file> --cost` on hot files (or `--project-cost` for whole-project TS7 counts); use `typeprobe audit <path> --strict` (`--readable --no-any`) and `typeprobe diff HEAD --fail-on-regressions` as CI gates.
 - Run `typeprobe guide` or `typeprobe guide --testing` for exact flags, Type-Craft stopping rules, and `typeprobe/testing` helper signatures.
 ```
 

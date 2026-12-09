@@ -56,6 +56,12 @@ export class GitError extends Data.TaggedError("GitError")<{
 export const DEFAULT_TIMEOUT_HINT =
 	"Simplify the candidate type (avoid sentinel generic constraints or nested distributive conditionals) or pass --timeout <seconds> (0 for unlimited).";
 
+export const COST_TIMEOUT_HINT =
+	"TS6 --cost runs single-threaded type checking across the project. Drop --cost for fast native TS7 scanning, narrow target files, use --project-cost for TS7 project totals, or pass --timeout <seconds> (0 for unlimited).";
+
+export const TRACE_TIMEOUT_HINT =
+	"TS7 --generateTrace includes trace emission and JSON post-processing. Target a smaller sub-project with -p <tsconfig> or pass a larger --timeout <seconds> (0 for unlimited).";
+
 export class TimeoutError extends Data.TaggedError("TimeoutError")<{
 	readonly operation: string;
 	readonly timeoutSeconds: number;

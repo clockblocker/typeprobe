@@ -28,12 +28,16 @@ export const auditCommand = Command.make(
 		readable: Flag.Boolean("readable").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription(
-				"Gate: fail exit 1 on any readability issue (utility-type, object-intersection, truncation).",
+				"Gate: fail exit 1 on any readability issue (utility-type, object-intersection, truncation, oversized hover wall).",
 			),
 		),
 		noAny: Flag.Boolean("no-any").pipe(
 			Flag.withDefault(false),
 			Flag.withDescription("Gate: fail exit 1 if any audited type leaks `any`."),
+		),
+		strict: Flag.Boolean("strict").pipe(
+			Flag.withDefault(false),
+			Flag.withDescription("Gate shorthand: equivalent to --readable --no-any."),
 		),
 		cost: Flag.Boolean("cost").pipe(
 			Flag.withDefault(false),
@@ -96,7 +100,7 @@ export const auditCommand = Command.make(
 		sort: Flag.Literals("sort", ["source", "name", "cost", "chars", "size"]).pipe(
 			Flag.optional,
 			Flag.withDescription(
-				"Sort order: source, name, cost, chars/size (default: cost with --cost, else source; compact mode sorts by chars when > --top; issues always first).",
+				"Sort order: source, name, cost, chars/size (default: cost with --cost, compact defaults to issues-first then chars desc, JSON defaults to source).",
 			),
 		),
 		top: Flag.Int("top").pipe(
@@ -124,8 +128,8 @@ export const auditCommand = Command.make(
 			const output = yield* tp.audit(config.inputs, {
 				project: shared.project,
 				includeAll: config.all,
-				readable: config.readable,
-				noAny: config.noAny,
+				readable: config.readable || config.strict,
+				noAny: config.noAny || config.strict,
 				includeCost: config.cost,
 				includeProjectCost: config.projectCost,
 				maxTypeChars: Option.getOrUndefined(config.maxTypeChars),

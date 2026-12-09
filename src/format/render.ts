@@ -62,7 +62,12 @@ function summarizeCompactIssues(
 	return out;
 }
 
-const READABILITY_GATES = new Set(["utility-type", "object-intersection", "truncation"]);
+const READABILITY_GATES = new Set([
+	"utility-type",
+	"object-intersection",
+	"truncation",
+	"oversized",
+]);
 
 function renderGateViolationsCompact(violations: readonly AuditViolation[]): string {
 	const countsByGate = new Map<string, number>();
@@ -297,8 +302,12 @@ export function renderAuditCompact(
 	let collapsedCleanCount = 0;
 
 	for (const f of filesToRender) {
+		const symLabel =
+			f.totals.symbols === 0 && f.deduplicatedReExports && f.deduplicatedReExports > 0
+				? `0 symbols (${fmtNum(f.deduplicatedReExports)} re-export${f.deduplicatedReExports === 1 ? "" : "s"} deduped)`
+				: `${f.totals.symbols} symbol${f.totals.symbols === 1 ? "" : "s"}`;
 		const headerParts = [
-			`${f.totals.symbols} symbol${f.totals.symbols === 1 ? "" : "s"}`,
+			symLabel,
 			`${f.totals.issues} issue${f.totals.issues === 1 ? "" : "s"}`,
 			`${fmtNum(f.totals.nodes)} nodes`,
 			`max-depth ${f.totals.maxDepth}`,
@@ -335,14 +344,20 @@ export function renderAuditCompact(
 		const lines = [header];
 
 		if (f.symbols.length === 0) {
-			lines.push(
-				"  (no exported declarations; pass --all to include unexported top-level symbols)",
-			);
+			if (f.deduplicatedReExports && f.deduplicatedReExports > 0) {
+				lines.push(
+					`  (barrel file: ${fmtNum(f.deduplicatedReExports)} re-export${f.deduplicatedReExports === 1 ? "" : "s"} already audited in defining files)`,
+				);
+			} else {
+				lines.push(
+					"  (no exported declarations; pass --all to include unexported top-level symbols)",
+				);
+			}
 		}
 
 		const hasCost = Boolean(f.combinedCost) || f.symbols.some((s) => s.cost !== undefined);
 		const orderedSymbols =
-			!explicitSort && !hasCost && top > 0 && f.symbols.length > top
+			!explicitSort && !hasCost
 				? [...f.symbols].sort((a, b) => {
 						const aHas = a.issues.length > 0 ? 0 : 1;
 						const bHas = b.issues.length > 0 ? 0 : 1;
@@ -728,7 +743,11 @@ export function renderTraceCompact(
 	options: { readonly maxCheckMs?: number } = {},
 ): string {
 	const sections: string[] = [];
-	const header = `# TS7 Typecheck Trace (${relPath(output.project)} | wall ${fmtMs(output.wallCheckMs)} | cpu ${fmtMs(output.cpuCheckMs)} | ${fmtNum(output.totalFiles)} files)`;
+	const wallPart =
+		output.totalWallMs !== undefined
+			? `check wall ${fmtMs(output.wallCheckMs)} | total ${fmtMs(output.totalWallMs)}`
+			: `wall ${fmtMs(output.wallCheckMs)}`;
+	const header = `# TS7 Typecheck Trace (${relPath(output.project)} | ${wallPart} | cpu ${fmtMs(output.cpuCheckMs)} | ${fmtNum(output.totalFiles)} files)`;
 	const topLines = [header];
 
 	if (output.limitEvents.length > 0) {

@@ -340,6 +340,8 @@ export interface NameLookupResult {
 	readonly alternatives?: HoverAlternative[];
 }
 
+export type CandidateProvider = readonly string[] | (() => readonly string[] | undefined);
+
 /**
  * Look up a symbol by name (and optional 1-based line hint) in a TS7 `SourceFile`.
  * Prefers declarations over usages; when `line` targets a usage site (e.g. narrowed variable
@@ -350,7 +352,7 @@ export function lookupName(
 	name: string,
 	line: number | undefined,
 	displayFile: string,
-	candidates?: readonly string[],
+	candidates?: CandidateProvider,
 ): NameLookupResult {
 	const starts = lineStarts(sourceFile.text);
 	const declarations = findDeclarationsByName(sourceFile, name);
@@ -438,7 +440,7 @@ function buildNameNotFoundError(
 	name: string,
 	line: number | undefined,
 	displayFile: string,
-	candidates?: readonly string[],
+	candidates?: CandidateProvider,
 ): SymbolNotFoundError {
 	const lineInfo = line !== undefined ? ` at line ${line}` : "";
 	const message = `No symbol named "${name}"${lineInfo} found in ${displayFile}.`;
@@ -466,13 +468,14 @@ function buildNameNotFoundError(
 		}
 	}
 
+	const resolvedCandidates = typeof candidates === "function" ? candidates() : candidates;
 	return new SymbolNotFoundError({
 		file: displayFile,
 		query: name,
 		...(line !== undefined ? { line } : {}),
 		message,
-		...(candidates?.length ? { candidates } : {}),
-		hint: candidates?.length
+		...(resolvedCandidates?.length ? { candidates: resolvedCandidates } : {}),
+		hint: resolvedCandidates?.length
 			? "Pass one of the candidate names, or use <file>:<line>:<text> copied from the source."
 			: `Check the symbol spelling or inspect the file's exports with \`typeprobe audit ${displayFile}\`.`,
 	});

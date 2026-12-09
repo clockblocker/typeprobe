@@ -227,6 +227,7 @@ export interface AuditFile {
 	readonly configFile?: string;
 	readonly symbols: readonly AuditSymbol[];
 	readonly totals: AuditFileTotals;
+	readonly deduplicatedReExports?: number;
 	readonly combinedCost?: TypeCost;
 	readonly checkCost?: TypeCost;
 	readonly checkBreakdown?: CheckCostBreakdown;
@@ -236,6 +237,7 @@ export const AuditFileSchema: Schema.Codec<AuditFile> = Schema.Struct({
 	configFile: Schema.optionalKey(Schema.String),
 	symbols: Schema.Array(AuditSymbolSchema),
 	totals: AuditFileTotalsSchema,
+	deduplicatedReExports: Schema.optionalKey(Schema.Number),
 	combinedCost: Schema.optionalKey(TypeCostSchema),
 	checkCost: Schema.optionalKey(TypeCostSchema),
 	checkBreakdown: Schema.optionalKey(CheckCostBreakdownSchema),
@@ -535,6 +537,7 @@ export interface TraceOutput {
 	readonly project: string;
 	readonly groupDepth: number;
 	readonly wallCheckMs: number;
+	readonly totalWallMs?: number;
 	readonly cpuCheckMs: number;
 	readonly totalFiles: number;
 	readonly totalHotspots: number;
@@ -550,6 +553,7 @@ export const TraceOutputSchema: Schema.Codec<TraceOutput> = Schema.Struct({
 	project: Schema.String,
 	groupDepth: Schema.Number,
 	wallCheckMs: Schema.Number,
+	totalWallMs: Schema.optionalKey(Schema.Number),
 	cpuCheckMs: Schema.Number,
 	totalFiles: Schema.Number,
 	totalHotspots: Schema.Number,

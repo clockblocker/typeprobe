@@ -2053,6 +2053,84 @@ describe("typeprobe v5 Effect CLI", () => {
 		}
 	}, 25_000);
 
+	test("hover does not hang on # inside regex literals, audit --strict gates readability/any, and barrels report deduped re-exports", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-regex-barrel-"));
+		try {
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+					},
+					include: ["src"],
+				}),
+			);
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			const defsFile = path.join(tmpDir, "src", "defs.ts");
+			fs.writeFileSync(
+				defsFile,
+				[
+					"export const SAFE_ID_RE = /^[^\\s\\p{Cc}\\\\#]+$/u;",
+					"export const HASH_CLASS_RE = /[#]/g;",
+					"export type StreamItem = { readonly id: string; readonly payload: any };",
+					"export type CleanMap = Readonly<Record<'a' | 'b', number>>;",
+					"export function selectId(state: Pick<StreamItem, 'id'>): string { return state.id; }",
+				].join("\n"),
+			);
+			const barrelFile = path.join(tmpDir, "src", "index.ts");
+			fs.writeFileSync(
+				barrelFile,
+				'export { SAFE_ID_RE, HASH_CLASS_RE, selectId, type StreamItem, type CleanMap } from "./defs.ts";\n',
+			);
+
+			// 1. hover by symbol name on a file with `#` inside a regex literal finishes fast & shows any-leak excerpt
+			const hoverRes = runCli([
+				"hover",
+				`${defsFile}:StreamItem`,
+				"-p",
+				path.join(tmpDir, "tsconfig.json"),
+				"--no-any",
+				"--timeout",
+				"10",
+			]);
+			expect(hoverRes.exitCode).toBe(1);
+			expect(hoverRes.stdout).toContain("readonly payload: any");
+
+			// 2. hover miss still computes nearbyCandidates safely without hanging on `#]`
+			const missRes = runCli([
+				"hover",
+				`${defsFile}:StreamItm`,
+				"-p",
+				path.join(tmpDir, "tsconfig.json"),
+				"--timeout",
+				"10",
+			]);
+			expect(missRes.exitCode).toBe(1);
+			expect(missRes.stderr).toContain("StreamItem");
+
+			// 3. directory audit reports barrel dedup count, exempts literal Readonly<Record> & param Pick, and --strict fails on any-leak
+			const auditRes = runCli([
+				"audit",
+				path.join(tmpDir, "src"),
+				"-p",
+				path.join(tmpDir, "tsconfig.json"),
+				"--strict",
+				"--full",
+			]);
+			expect(auditRes.exitCode).toBe(1);
+			expect(auditRes.stdout).toContain("re-exports deduped");
+			expect(auditRes.stdout).toContain("barrel file:");
+			expect(auditRes.stdout).toContain("readonly payload: any");
+			expect(auditRes.stdout).not.toContain("[utility-type]");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
+
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";
 		const compiled = path.join(repoRoot, "dist", `typeprobe${ext}`);

@@ -5,9 +5,10 @@ import { emitStdout } from "../shared.ts";
 const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7 Type-Surface CLI
 
 ## Commands
-1. **\`typeprobe audit <inputs...>\`** — Audit files, dirs, barrels, or \`package.json\` exports for readability, \`any\` leaks, and cost budgets.
-   \`typeprobe audit packages/my-lib --readable --no-any --cost --max-total-instantiations 10000\`
-   - Issues & \`any-leak\` always print inline (exempts \`string & {}\`, branded primitives, \`Readonly<Record<K, V>>\`, \`Data.TaggedError\` / \`Data.Error\`).
+1. **\`typeprobe audit <inputs...>\`** — Audit files, dirs, barrels, or \`package.json\` exports for readability, \`any\` leaks, and cost budgets (compact defaults to issues-first → \`chars\` desc).
+   - **Large-repo two-step workflow**: sweep fast with native TS7 (\`typeprobe audit packages/my-lib\` + \`typeprobe trace -p tsconfig.json\`), then run targeted \`typeprobe audit packages/my-lib/src/hot.ts --cost\` on hot files (or \`--project-cost\` for TS7 project totals; \`--cost\` runs single-threaded TS6 with 1 warm Program per tsconfig).
+   - **CI gates**: \`typeprobe audit packages/my-lib --strict\` (shorthand for \`--readable --no-any\`; add \`--max-total-instantiations 10000\` or \`--max-type-chars N\`).
+   - Issues, >16 KB hover walls (\`--max-type-chars 0\` to disable), & \`any-leak\` excerpts always print inline (exempts \`string & {}\`, branded primitives, broad/literal-key \`Readonly<Record<K, V>>\`, concise param \`Pick<Named, "k">\`, \`Data.TaggedError\` / \`Data.Error\`).
    - Flags: \`--sort cost|chars|name|source\`, \`--top 0\`, \`--full\`, \`--all\`, \`--allow "..."\`, \`--max-type-chars\`, \`--max-check-instantiations\` (\`--cost\` prints \`surface\` + \`check\` split into \`own + imported\`).
 2. **\`typeprobe diff [base-ref] [paths...]\`** — Diff exported surfaces against a git ref in memory (follows barrels, supports \`git diff\` path scoping).
    \`typeprobe diff HEAD --fail-on-regressions\` | \`typeprobe diff HEAD -- packages/a/src\`
@@ -75,10 +76,10 @@ test("public types stay readable and cheap", async () => {
 
 ## Programmatic \`Typeprobe\` Service (\`import { Typeprobe, TypeprobeLive } from "typeprobe"\`)
 - \`Typeprobe.audit(inputs, opts)\` -> \`{ passed, violations, files: AuditFile[], projectCost?, compiler }\`
-  - \`AuditFile\`: \`{ file, configFile?, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?, checkCost?, checkBreakdown?: { own, imported, topImported }, symbols: AuditSymbol[] }\`
+  - \`AuditFile\`: \`{ file, configFile?, deduplicatedReExports?, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?, checkCost?, checkBreakdown?: { own, imported, topImported }, symbols: AuditSymbol[] }\`
   - \`AuditSymbol\`: \`{ name, kind, exported, line, column, definedIn?, signature, returnType?, issues, metrics: { chars, nodes, depth, unionMembers, intersections }, cost? }\`
 - \`Typeprobe.evalCode(code, opts)\` -> \`{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost?, compiler }\`
-- \`Typeprobe.trace(opts)\` -> \`{ wallCheckMs, cpuCheckMs, totalFiles, totalHotspots, directories, files, hotspots, limitEvents, project, groupDepth, hint?, passed, compiler }\`
+- \`Typeprobe.trace(opts)\` -> \`{ wallCheckMs, totalWallMs?, cpuCheckMs, totalFiles, totalHotspots, directories, files, hotspots, limitEvents, project, groupDepth, hint?, passed, compiler }\`
 - \`Typeprobe.completionsAtTargets(targets, opts)\` / \`evalCompletions(code, opts)\` -> \`{ passed, results: { file, line, column, completions: string[], entries, missing?: string[] }[], compiler }\`
 `;
 

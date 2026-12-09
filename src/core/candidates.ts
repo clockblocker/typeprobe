@@ -60,15 +60,29 @@ export function collectIdentifiers(rawText: string): IdentifierEntry[] {
 	const byName = new Map<string, IdentifierEntry>();
 	const templateDepths: number[] = [];
 	let braceDepth = 0;
+	let lastEnd = -1;
 
 	for (;;) {
 		let kind = scanner.scan();
 		if (kind === SyntaxKind.EndOfFile) break;
+		let tokenStart = scanner.getTokenStart();
+		let tokenEnd = scanner.getTokenEnd();
+		if (tokenEnd <= lastEnd || tokenEnd <= tokenStart) {
+			const nextPos = Math.max(lastEnd, tokenStart, tokenEnd) + 1;
+			if (nextPos >= text.length) break;
+			scanner.resetTokenState(nextPos);
+			lastEnd = nextPos;
+			continue;
+		}
+		lastEnd = tokenEnd;
 		if (kind === SyntaxKind.OpenBraceToken) {
 			braceDepth++;
 		} else if (kind === SyntaxKind.CloseBraceToken) {
 			if (templateDepths.at(-1) === braceDepth) {
 				kind = scanner.reScanTemplateToken(false);
+				tokenStart = scanner.getTokenStart();
+				tokenEnd = scanner.getTokenEnd();
+				if (tokenEnd > lastEnd) lastEnd = tokenEnd;
 				if (kind === SyntaxKind.TemplateTail) templateDepths.pop();
 			} else {
 				braceDepth = Math.max(0, braceDepth - 1);
@@ -78,7 +92,8 @@ export function collectIdentifiers(rawText: string): IdentifierEntry[] {
 		}
 		if (kind === SyntaxKind.Identifier || kind === SyntaxKind.PrivateIdentifier) {
 			const name = scanner.getTokenText();
-			const line = positionAt(starts, scanner.getTokenStart()).line + 1;
+			if (name.length === 0) continue;
+			const line = positionAt(starts, tokenStart).line + 1;
 			const existing = byName.get(name);
 			if (existing) {
 				existing.lines.add(line);

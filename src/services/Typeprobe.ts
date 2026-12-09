@@ -1257,6 +1257,35 @@ async function runGit(cwd: string, args: readonly string[]): Promise<string> {
 	}
 }
 
+async function isValidGitRef(repoRoot: string, ref: string): Promise<boolean> {
+	try {
+		await execFileAsync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{tree}`], {
+			cwd: repoRoot,
+			maxBuffer: 1024 * 1024,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function gitObjectType(
+	repoRoot: string,
+	ref: string,
+	rel: string,
+): Promise<"blob" | "tree" | null> {
+	try {
+		const { stdout } = await execFileAsync("git", ["cat-file", "-t", `${ref}:${rel}`], {
+			cwd: repoRoot,
+			maxBuffer: 1024 * 1024,
+		});
+		const kind = stdout.trim();
+		return kind === "blob" || kind === "tree" ? kind : null;
+	} catch {
+		return null;
+	}
+}
+
 export function makeTypeprobeService(): {
 	readonly service: TypeprobeShape;
 	readonly close: () => Promise<void>;
@@ -2113,55 +2142,165 @@ export function makeTypeprobeService(): {
 	const diffImpl = async (options: DiffOptions = {}): Promise<DiffOutput> => {
 		const deadline = createOperationDeadline("diff", options.timeoutMs);
 		const cwd = path.resolve(options.cwd ?? process.cwd());
-		const baseRef = options.baseRef ?? "HEAD";
 		const repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
 
 		// Discover changed TypeScript files between baseRef and working tree
 		const isTsSource = (rel: string) => /\.[cm]?tsx?$/i.test(rel) && !DTS_EXT_RE.test(rel);
 
+		const rawBaseRef = options.baseRef;
+		const requestedInputs: string[] = [...(options.files ?? [])];
+		let baseRef = rawBaseRef ?? "HEAD";
+
+		if (rawBaseRef !== undefined) {
+			const validRef = await isValidGitRef(repoRoot, rawBaseRef);
+			if (!validRef) {
+				const absCandidate = path.resolve(cwd, rawBaseRef);
+				const relCandidate = path
+					.relative(repoRoot, absCandidate)
+					.replace(/\\/g, "/")
+					.replace(/\/+$/, "");
+				const insideRepo = !relCandidate.startsWith("..") && !path.isAbsolute(relCandidate);
+				const existsOnDisk = fs.existsSync(absCandidate);
+				const existsInHead =
+					!existsOnDisk && insideRepo && relCandidate.length > 0
+						? (await gitObjectType(repoRoot, "HEAD", relCandidate)) !== null
+						: false;
+				const hasSlash = rawBaseRef.includes("/") || rawBaseRef.includes("\\");
+				const firstSegment = hasSlash ? rawBaseRef.split(/[/\\]/)[0] : undefined;
+				const parentExistsOnDisk =
+					hasSlash &&
+					((firstSegment !== undefined &&
+						firstSegment.length > 0 &&
+						fs.existsSync(path.resolve(cwd, firstSegment))) ||
+						fs.existsSync(path.dirname(absCandidate)));
+				const looksLikeExplicitPath =
+					isTsSource(rawBaseRef) ||
+					rawBaseRef === "." ||
+					rawBaseRef === ".." ||
+					rawBaseRef.startsWith("./") ||
+					rawBaseRef.startsWith("../") ||
+					rawBaseRef.startsWith(".\\") ||
+					rawBaseRef.startsWith("..\\") ||
+					rawBaseRef.includes("\\") ||
+					parentExistsOnDisk;
+
+				if (existsOnDisk || existsInHead || looksLikeExplicitPath) {
+					baseRef = "HEAD";
+					requestedInputs.unshift(rawBaseRef);
+				} else {
+					await runGit(repoRoot, ["rev-parse", "--verify", `${rawBaseRef}^{tree}`]);
+				}
+			}
+		}
+
 		const prefetchedBaseContent = new Map<string, string | null>();
 		let relFiles: string[];
-		if (options.files?.length) {
-			const requested = options.files.map((raw) => {
+		if (requestedInputs.length > 0) {
+			const missingPaths: string[] = [];
+			const explicitFileRels: string[] = [];
+			const seenExplicit = new Set<string>();
+			const dirScopeRels: string[] = [];
+			const seenDirs = new Set<string>();
+			let includeWholeRepo = false;
+
+			for (const raw of requestedInputs) {
 				const abs = path.resolve(cwd, raw);
-				const rel = path.relative(repoRoot, abs).replace(/\\/g, "/");
-				return { raw, abs, rel };
-			});
-			const missingFiles: string[] = [];
-			const validRelFiles: string[] = [];
-			const seenRel = new Set<string>();
-			for (const entry of requested) {
-				const existsInWork = fs.existsSync(entry.abs) && fs.statSync(entry.abs).isFile();
-				const insideRepo = !entry.rel.startsWith("..") && !path.isAbsolute(entry.rel);
-				let baseContent: string | null = null;
-				if (insideRepo) {
-					try {
-						baseContent = await runGit(repoRoot, ["show", `${baseRef}:${entry.rel}`]);
-					} catch {
-						baseContent = null;
-					}
-				}
-				if (!existsInWork && baseContent === null) {
-					missingFiles.push(entry.raw);
+				const rel = path.relative(repoRoot, abs).replace(/\\/g, "/").replace(/\/+$/, "");
+				const insideRepo = !rel.startsWith("..") && !path.isAbsolute(rel);
+				if (!insideRepo) {
+					missingPaths.push(raw);
 					continue;
 				}
-				if (isTsSource(entry.rel) && !seenRel.has(entry.rel)) {
-					seenRel.add(entry.rel);
-					validRelFiles.push(entry.rel);
-					prefetchedBaseContent.set(normPathKey(entry.abs), baseContent);
+				const stat = fs.existsSync(abs) ? fs.statSync(abs) : undefined;
+				const existsFileInWork = stat?.isFile() ?? false;
+				const existsDirInWork = stat?.isDirectory() ?? false;
+
+				if (rel === "") {
+					includeWholeRepo = true;
+					continue;
 				}
+
+				const baseGitType = await gitObjectType(repoRoot, baseRef, rel);
+				if (existsDirInWork || baseGitType === "tree") {
+					if (!seenDirs.has(rel)) {
+						seenDirs.add(rel);
+						dirScopeRels.push(rel);
+					}
+					continue;
+				}
+
+				if (existsFileInWork || baseGitType === "blob") {
+					if (isTsSource(rel) && !seenExplicit.has(rel)) {
+						seenExplicit.add(rel);
+						explicitFileRels.push(rel);
+						if (baseGitType === "blob") {
+							try {
+								const content = await runGit(repoRoot, [
+									"show",
+									`${baseRef}:${rel}`,
+								]);
+								prefetchedBaseContent.set(normPathKey(abs), content);
+							} catch {
+								prefetchedBaseContent.set(normPathKey(abs), null);
+							}
+						} else {
+							prefetchedBaseContent.set(normPathKey(abs), null);
+						}
+					}
+					continue;
+				}
+
+				missingPaths.push(raw);
 			}
-			if (missingFiles.length > 0) {
+
+			if (missingPaths.length > 0) {
 				throw new FileNotFoundError({
-					file: missingFiles[0]!,
+					file: missingPaths[0]!,
 					message:
-						missingFiles.length === 1
-							? `File not found in working tree or ${baseRef}: ${missingFiles[0]}`
-							: `${missingFiles.length} files not found in working tree or ${baseRef}: ${missingFiles.join(", ")}`,
-					hint: "Verify paths passed to --files (use repeatable --files a.ts --files b.ts or comma-separated --files a.ts,b.ts).",
+						missingPaths.length === 1
+							? `Path not found in working tree or ${baseRef}: ${missingPaths[0]}`
+							: `${missingPaths.length} paths not found in working tree or ${baseRef}: ${missingPaths.join(", ")}`,
+					hint: "Verify file/directory paths passed to diff (positional paths like `typeprobe diff HEAD src/types.ts` or `--files a.ts,b.ts`).",
 				});
 			}
-			relFiles = validRelFiles;
+
+			let dirChangedRels: string[] = [];
+			if (includeWholeRepo || dirScopeRels.length > 0) {
+				const pathspecArgs = includeWholeRepo ? [] : ["--", ...dirScopeRels];
+				const diffOut = await runGit(repoRoot, [
+					"diff",
+					"--name-only",
+					baseRef,
+					...pathspecArgs,
+				]);
+				const tracked = diffOut
+					.split(/\r?\n/)
+					.map((l) => l.trim())
+					.filter((l) => l.length > 0 && isTsSource(l));
+				let untracked: string[] = [];
+				if (baseRef === "HEAD") {
+					const lsOut = await runGit(repoRoot, [
+						"ls-files",
+						"--others",
+						"--exclude-standard",
+						...pathspecArgs,
+					]);
+					untracked = lsOut
+						.split(/\r?\n/)
+						.map((l) => l.trim())
+						.filter((l) => l.length > 0 && isTsSource(l));
+				}
+				dirChangedRels = [...new Set([...tracked, ...untracked])].sort();
+			}
+
+			const merged = [...explicitFileRels];
+			for (const rel of dirChangedRels) {
+				if (!seenExplicit.has(rel)) {
+					seenExplicit.add(rel);
+					merged.push(rel);
+				}
+			}
+			relFiles = merged;
 		} else {
 			const diffOut = await runGit(repoRoot, ["diff", "--name-only", baseRef]);
 			const tracked = diffOut
@@ -2259,13 +2398,12 @@ export function makeTypeprobeService(): {
 			}
 		}
 
-		// Audit baseRef files using an isolated virtual-FS TS7 session (zero temp files, zero mutation!)
+		// Audit baseRef files using isolated virtual-FS TS7 session(s) grouped by project (zero temp files, zero mutation!)
 		const beforeByFile = new Map<string, AuditFile>();
 		if (baseExistingAbs.length > 0) {
 			deadline?.throwIfExpired();
 			const baseAuditedFileSet = new Set(baseExistingAbs.map(normPathKey));
 			const baseSeenTargetKeys = new Set<string>();
-			const ref = resolveProjectRef(baseExistingAbs[0]!, options.project);
 			const virtualFs: FileSystem = {
 				fileExists: (fileName) => {
 					const k = normPathKey(fileName);
@@ -2278,31 +2416,47 @@ export function makeTypeprobeService(): {
 					return undefined;
 				},
 			};
-			const baseSession = new Ts7Session(compiler, ref.root, ref.projectFile, virtualFs);
-			let baseTimedOut = false;
-			const removeBaseCleanup = deadline?.onTimeout(() => {
-				baseTimedOut = true;
-			});
-			try {
-				const audited = await auditFilesInSession(baseSession, baseExistingAbs, {
-					includeAll: false,
-					full: true,
-					sortUnions: true,
-					rules,
-					sort: "source",
-					needTs6Cost: false,
-					project: options.project,
-					followReExports: true,
-					auditedFileSet: baseAuditedFileSet,
-					seenTargetKeys: baseSeenTargetKeys,
-					deadline,
-					pooledSession: false,
+			const baseGroups = new Map<
+				string,
+				{ readonly ref: ReturnType<typeof resolveProjectRef>; readonly files: string[] }
+			>();
+			for (const f of baseExistingAbs) {
+				const ref = resolveProjectRef(f, options.project);
+				const group = baseGroups.get(ref.key);
+				if (group) {
+					group.files.push(f);
+				} else {
+					baseGroups.set(ref.key, { ref, files: [f] });
+				}
+			}
+			for (const { ref, files } of baseGroups.values()) {
+				deadline?.throwIfExpired();
+				const baseSession = new Ts7Session(compiler, ref.root, ref.projectFile, virtualFs);
+				let baseTimedOut = false;
+				const removeBaseCleanup = deadline?.onTimeout(() => {
+					baseTimedOut = true;
 				});
-				for (const item of audited) beforeByFile.set(normPathKey(item.file), item);
-			} finally {
-				removeBaseCleanup?.();
-				if (!baseTimedOut) {
-					await baseSession.close();
+				try {
+					const audited = await auditFilesInSession(baseSession, files, {
+						includeAll: false,
+						full: true,
+						sortUnions: true,
+						rules,
+						sort: "source",
+						needTs6Cost: false,
+						project: options.project,
+						followReExports: true,
+						auditedFileSet: baseAuditedFileSet,
+						seenTargetKeys: baseSeenTargetKeys,
+						deadline,
+						pooledSession: false,
+					});
+					for (const item of audited) beforeByFile.set(normPathKey(item.file), item);
+				} finally {
+					removeBaseCleanup?.();
+					if (!baseTimedOut) {
+						await baseSession.close();
+					}
 				}
 			}
 		}

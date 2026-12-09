@@ -80,7 +80,7 @@ All commands share `-p, --project <tsconfig>`, `-f, --format compact|json`, and 
 | Command | Purpose |
 | --- | --- |
 | [`typeprobe audit`](./docs/cli.md#typeprobe-audit) | Audit files, barrels, and `package.json` exports for hover readability, silent `any` leaks, and `surface` + `check` (`own + imported`) instantiation budgets. |
-| [`typeprobe diff`](./docs/cli.md#typeprobe-diff) | Semantically diff exported type surfaces against any git ref in memory without touching your working tree. |
+| [`typeprobe diff`](./docs/cli.md#typeprobe-diff) | Semantically diff exported type surfaces against any git ref in memory (with `git diff`-style file/dir scoping and inline `[REGRESSION: ...]` reasons) without touching your working tree. |
 | [`typeprobe hover`](./docs/cli.md#typeprobe-hover) | Inspect hover signatures, VS Code LSP tooltips (`--verbosity 0\|1\|2`), structural metrics, readability checks, or cursor completions in one warm TS7 session. |
 | [`typeprobe api`](./docs/cli.md#typeprobe-api) | Query TS7-resolved exports and own members of installed packages, workspace packages, or local modules with `--grep` filtering. |
 | [`typeprobe eval`](./docs/cli.md#typeprobe-eval) | Type-check, A/B-benchmark (`--cost`), or lock `/*\|*/` cursor completions on an in-memory snippet (via stdin or virtual `--file <path>`) inside your project's `tsconfig.json`. |

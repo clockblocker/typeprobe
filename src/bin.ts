@@ -22,6 +22,7 @@ const DASH_VALUE_FLAGS = new Set(["--grep", "-g", "--allow"]);
 const KNOWN_META_FLAGS = new Set(["--help", "-h", "--version"]);
 for (let i = 2; i < process.argv.length - 1; i++) {
 	const cur = process.argv[i]!;
+	if (cur === "--") break;
 	const next = process.argv[i + 1]!;
 	if (DASH_VALUE_FLAGS.has(cur) && next.startsWith("-") && !KNOWN_META_FLAGS.has(next)) {
 		process.argv.splice(i, 2, `${cur}=${next}`);

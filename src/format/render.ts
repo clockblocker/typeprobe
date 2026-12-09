@@ -401,6 +401,66 @@ export function renderAuditCompact(
 	return sections.join("\n\n");
 }
 
+function extractUtilityWrapperName(text: string): string | undefined {
+	const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*</.exec(text.trim());
+	return m?.[1];
+}
+
+function formatRegressionTag(ch: DiffOutput["changes"][number]): string {
+	if (!ch.regressed) return "";
+	const reasons: string[] = [];
+	const pushUnique = (label: string): void => {
+		if (!reasons.includes(label)) reasons.push(label);
+	};
+
+	if (ch.introducedAny || ch.newIssues.some((i) => i.rule === "any-leak")) {
+		pushUnique("any");
+	}
+
+	const utilNames: string[] = [];
+	let hasUnknownUtil = false;
+	for (const issue of ch.newIssues) {
+		if (issue.rule !== "utility-type") continue;
+		const wrapper = extractUtilityWrapperName(issue.text);
+		if (wrapper) {
+			if (!utilNames.includes(wrapper)) utilNames.push(wrapper);
+		} else {
+			hasUnknownUtil = true;
+		}
+	}
+	if (utilNames.length > 0) {
+		for (const u of utilNames.slice(0, 3)) pushUnique(u);
+		if (utilNames.length > 3) {
+			pushUnique(`+${utilNames.length - 3} utility`);
+		}
+	} else if (hasUnknownUtil) {
+		pushUnique("utility-type");
+	}
+
+	if (ch.newIssues.some((i) => i.rule === "object-intersection")) {
+		pushUnique("intersection");
+	}
+	if (ch.newIssues.some((i) => i.rule === "truncation")) {
+		pushUnique("truncation");
+	}
+	if (ch.newIssues.some((i) => i.rule === "oversized")) {
+		pushUnique("oversized");
+	}
+
+	if (ch.kind === "changed") {
+		const beforeChars = ch.beforeMetrics?.chars ?? ch.before?.length;
+		const afterChars = ch.afterMetrics?.chars ?? ch.after?.length;
+		if (beforeChars !== undefined && afterChars !== undefined) {
+			const delta = afterChars - beforeChars;
+			if (delta >= 200) {
+				pushUnique(`+${fmtNum(delta)}c`);
+			}
+		}
+	}
+
+	return reasons.length > 0 ? ` [REGRESSION: ${reasons.join(", ")}]` : " [REGRESSION]";
+}
+
 export function renderDiffCompact(
 	output: DiffOutput,
 	options: { readonly maxChars?: number } = {},
@@ -432,7 +492,7 @@ export function renderDiffCompact(
 		const marker = ch.kind === "added" ? "+" : ch.kind === "removed" ? "-" : "~";
 		const lineNum = ch.afterLine ?? ch.beforeLine;
 		const loc = `${ch.file}${lineNum ? `:${lineNum}` : ""}`;
-		const flag = ch.regressed ? " [REGRESSION]" : "";
+		const flag = formatRegressionTag(ch);
 
 		if (ch.kind === "added") {
 			lines.push(

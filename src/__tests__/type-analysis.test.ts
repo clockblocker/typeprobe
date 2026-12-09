@@ -445,6 +445,7 @@ describe("typeReadabilityIssues", () => {
 		};
 
 		const compact = renderDiffCompact(diffOut);
+		expect(compact).toContain("[REGRESSION: intersection]");
 		expect(compact).toContain("chars; pass --full)");
 		expect(compact).toContain("more issues on Wide (pass --format json for all)");
 		expect(compact).toContain("✓ resolved [object-intersection]");
@@ -453,6 +454,148 @@ describe("typeReadabilityIssues", () => {
 		expect(fullDiff).not.toContain("pass --full)");
 		expect(fullDiff).toContain("tail: string");
 		expect(fullDiff).toContain("tail: number");
+	});
+
+	test("renderDiffCompact tags inline regression reasons (any, utility wrapper, intersection, truncation, size jump)", () => {
+		const compiler = {
+			name: "typescript",
+			version: "7.0.2",
+			exePath: "tsc",
+			source: "project" as const,
+		};
+		const metrics = (chars: number) => ({
+			chars,
+			nodes: 4,
+			depth: 1,
+			unionMembers: 0,
+			intersections: 0,
+		});
+		const diffOut: DiffOutput = {
+			compiler,
+			baseRef: "HEAD",
+			filesChecked: ["src/types.ts"],
+			changes: [
+				{
+					file: "src/types.ts",
+					name: "LanguageParadigm",
+					kind: "changed",
+					symbolKind: "type",
+					before: "string",
+					after: "any",
+					beforeLine: 1,
+					afterLine: 1,
+					beforeMetrics: metrics(6),
+					afterMetrics: metrics(3),
+					newIssues: [
+						{
+							rule: "any-leak",
+							text: "any",
+							offset: 0,
+							message: "Type leaks `any`.",
+						},
+					],
+					resolvedIssues: [],
+					introducedAny: true,
+					regressed: true,
+				},
+				{
+					file: "src/types.ts",
+					name: "SharedLanguageAdapter",
+					kind: "changed",
+					symbolKind: "type",
+					before: "Adapter",
+					after: 'Omit<Adapter, "a"> & Pick<Adapter, "b"> & { extra: string }',
+					beforeLine: 10,
+					afterLine: 10,
+					beforeMetrics: metrics(100),
+					afterMetrics: metrics(4200),
+					newIssues: [
+						{
+							rule: "utility-type",
+							text: 'Omit<Adapter, "a">',
+							offset: 0,
+							message: "Unresolved Omit",
+						},
+						{
+							rule: "utility-type",
+							text: 'Pick<Adapter, "b">',
+							offset: 21,
+							message: "Unresolved Pick",
+						},
+						{
+							rule: "utility-type",
+							text: 'Omit<Adapter, "c">',
+							offset: 40,
+							message: "Duplicate Omit",
+						},
+						{
+							rule: "object-intersection",
+							text: "Adapter & { extra: string }",
+							offset: 45,
+							message: "Object intersection",
+						},
+					],
+					resolvedIssues: [],
+					introducedAny: false,
+					regressed: true,
+				},
+				{
+					file: "src/types.ts",
+					name: "resolveLanguageBlockMap",
+					kind: "changed",
+					symbolKind: "function",
+					before: "() => Map<string, Block>",
+					after: "() => any | ... 12 more ...",
+					beforeLine: 20,
+					afterLine: 20,
+					beforeMetrics: metrics(24),
+					afterMetrics: metrics(40),
+					newIssues: [
+						{
+							rule: "truncation",
+							text: "... 12 more ...",
+							offset: 12,
+							message: "Truncated type",
+						},
+					],
+					resolvedIssues: [],
+					introducedAny: true,
+					regressed: true,
+				},
+				{
+					file: "src/types.ts",
+					name: "addedLeak",
+					kind: "added",
+					symbolKind: "const",
+					after: "any",
+					afterLine: 30,
+					afterMetrics: metrics(3),
+					newIssues: [
+						{
+							rule: "any-leak",
+							text: "any",
+							offset: 0,
+							message: "Type leaks `any`.",
+						},
+					],
+					resolvedIssues: [],
+					introducedAny: true,
+					regressed: true,
+				},
+			],
+			summary: { added: 1, removed: 0, changed: 3, regressions: 4 },
+			passed: false,
+		};
+
+		const compact = renderDiffCompact(diffOut);
+		expect(compact).toContain("~ src/types.ts:1 LanguageParadigm (type) [REGRESSION: any]");
+		expect(compact).toContain(
+			"~ src/types.ts:10 SharedLanguageAdapter (type) [REGRESSION: Omit, Pick, intersection, +4,100c]",
+		);
+		expect(compact).toContain(
+			"~ src/types.ts:20 resolveLanguageBlockMap (function) [REGRESSION: any, truncation]",
+		);
+		expect(compact).toContain("+ src/types.ts:30 addedLeak (const) [REGRESSION: any]: any");
 	});
 });
 

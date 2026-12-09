@@ -1720,7 +1720,7 @@ describe("typeprobe v5 Effect CLI", () => {
 					"-p",
 					path.join(tmpDir, "tsconfig.src.json"),
 					"--top",
-					"5",
+					"0",
 					"--min-ms",
 					"0",
 					"--format",
@@ -1833,6 +1833,225 @@ describe("typeprobe v5 Effect CLI", () => {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	}, 30_000);
+
+	test("diff supports positional file/dir scoping, -- separator, omitted HEAD, strict missing-path errors, and inline regression reasons", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-diff-pos-"));
+		const git = (...args: string[]) => {
+			const p = Bun.spawnSync(["git", ...args], {
+				cwd: tmpDir,
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			if (p.exitCode !== 0) {
+				throw new Error(`git ${args.join(" ")} failed: ${p.stderr.toString()}`);
+			}
+		};
+		try {
+			fs.mkdirSync(path.join(tmpDir, "packages", "a", "src"), { recursive: true });
+			fs.mkdirSync(path.join(tmpDir, "packages", "b", "src"), { recursive: true });
+			fs.mkdirSync(path.join(tmpDir, "packages", "c", "src"), { recursive: true });
+			git("init");
+			git("config", "user.name", "Test");
+			git("config", "user.email", "test@example.com");
+
+			fs.writeFileSync(
+				path.join(tmpDir, "tsconfig.json"),
+				JSON.stringify({
+					compilerOptions: {
+						target: "ES2024",
+						module: "ESNext",
+						moduleResolution: "Bundler",
+						strict: true,
+						noEmit: true,
+					},
+					include: ["packages/**/*.ts"],
+				}),
+			);
+			const aTypes = path.join(tmpDir, "packages", "a", "src", "types.ts");
+			const aHelper = path.join(tmpDir, "packages", "a", "src", "helper.ts");
+			const bTypes = path.join(tmpDir, "packages", "b", "src", "types.ts");
+			const cClean = path.join(tmpDir, "packages", "c", "src", "clean.ts");
+
+			fs.writeFileSync(
+				aTypes,
+				[
+					"export interface Paradigm { readonly id: string; readonly lang: string; }",
+					"export type LanguageParadigm = Paradigm;",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				aHelper,
+				"export function resolveBlock(): { readonly ok: boolean } { return { ok: true }; }\n",
+			);
+			fs.writeFileSync(
+				bTypes,
+				"export interface Adapter { readonly name: string; readonly tag: string; }\nexport type SharedAdapter = Adapter;\n",
+			);
+			fs.writeFileSync(cClean, "export const stable: number = 1;\n");
+
+			git("add", ".");
+			git("commit", "-m", "init");
+
+			// Introduce regressions across packages/a and packages/b; keep packages/c clean
+			fs.writeFileSync(
+				aTypes,
+				[
+					"export interface Paradigm { readonly id: string; readonly lang: string; }",
+					"export type LanguageParadigm = any;",
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				aHelper,
+				[
+					"export interface Block { readonly id: string; readonly secret: string; }",
+					'export function resolveBlock<B extends Block>(b: B): Omit<B, "secret"> { return b as never; }',
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				bTypes,
+				[
+					"export interface Adapter { readonly name: string; readonly tag: string; }",
+					"export type SharedAdapter = Adapter & { readonly extra: number; };",
+					"",
+				].join("\n"),
+			);
+
+			// 1. Positional single file: `typeprobe diff HEAD packages/a/src/types.ts`
+			const posSingle = runCli(
+				["diff", "HEAD", "packages/a/src/types.ts", "--fail-on-regressions"],
+				{ cwd: tmpDir },
+			);
+			expect(posSingle.exitCode).toBe(1);
+			expect(posSingle.stdout).toContain("1 files");
+			expect(posSingle.stdout).toContain("LanguageParadigm");
+			expect(posSingle.stdout).toContain("[REGRESSION: any]");
+			expect(posSingle.stdout).not.toContain("SharedAdapter");
+			expect(posSingle.stdout).not.toContain("resolveBlock");
+
+			// 2. `--` separator: `typeprobe diff HEAD -- packages/b/src/types.ts`
+			const withDashDash = runCli(
+				["diff", "HEAD", "--", "packages/b/src/types.ts", "--fail-on-regressions"],
+				{ cwd: tmpDir },
+			);
+			// Note: flags after `--` are treated as paths, so put flags before `--` like git diff
+			expect(withDashDash.exitCode).toBe(1); // `--fail-on-regressions` after `--` rejected as missing path
+			const withDashDashProper = runCli(
+				["diff", "--fail-on-regressions", "HEAD", "--", "packages/b/src/types.ts"],
+				{ cwd: tmpDir },
+			);
+			expect(withDashDashProper.exitCode).toBe(1);
+			expect(withDashDashProper.stdout).toContain("SharedAdapter");
+			expect(withDashDashProper.stdout).toContain("[REGRESSION: intersection]");
+			expect(withDashDashProper.stdout).not.toContain("LanguageParadigm");
+
+			// 3. Positional directory prefix + explicit file: scopes to changed files under dir + explicit file
+			const dirAndFile = runCli(
+				[
+					"diff",
+					"HEAD",
+					"packages/a/src",
+					"packages/b/src/types.ts",
+					"--fail-on-regressions",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(dirAndFile.exitCode).toBe(1);
+			expect(dirAndFile.stdout).toContain("3 files");
+			expect(dirAndFile.stdout).toContain("[REGRESSION: any]");
+			expect(dirAndFile.stdout).toContain("[REGRESSION: Omit]");
+			expect(dirAndFile.stdout).toContain("[REGRESSION: intersection]");
+
+			// 4. Merging positional path + `--files`
+			const mergedFlags = runCli(
+				[
+					"diff",
+					"HEAD",
+					"packages/a/src/types.ts",
+					"--files",
+					"packages/b/src/types.ts",
+					"--format",
+					"json",
+				],
+				{ cwd: tmpDir },
+			);
+			expect(mergedFlags.exitCode).toBe(0);
+			const mergedJson = JSON.parse(mergedFlags.stdout) as { filesChecked: string[] };
+			expect(mergedJson.filesChecked).toEqual([
+				"packages/a/src/types.ts",
+				"packages/b/src/types.ts",
+			]);
+
+			// 5. Omitting `HEAD` when passing file/dir paths directly: defaults to HEAD
+			const omitRefSingle = runCli(["diff", "packages/a/src/types.ts", "--format", "json"], {
+				cwd: tmpDir,
+			});
+			expect(omitRefSingle.exitCode).toBe(0);
+			const omitRefSingleJson = JSON.parse(omitRefSingle.stdout) as {
+				baseRef: string;
+				filesChecked: string[];
+			};
+			expect(omitRefSingleJson.baseRef).toBe("HEAD");
+			expect(omitRefSingleJson.filesChecked).toEqual(["packages/a/src/types.ts"]);
+
+			const omitRefMulti = runCli(
+				["diff", "packages/a/src", "packages/b/src/types.ts", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(omitRefMulti.exitCode).toBe(0);
+			const omitRefMultiJson = JSON.parse(omitRefMulti.stdout) as {
+				baseRef: string;
+				filesChecked: string[];
+			};
+			expect(omitRefMultiJson.baseRef).toBe("HEAD");
+			expect(omitRefMultiJson.filesChecked.sort()).toEqual([
+				"packages/a/src/helper.ts",
+				"packages/a/src/types.ts",
+				"packages/b/src/types.ts",
+			]);
+
+			// 6. Valid clean directory returns 0 changed files cleanly (exit 0)
+			const cleanDir = runCli(["diff", "HEAD", "packages/c/src", "--format", "json"], {
+				cwd: tmpDir,
+			});
+			expect(cleanDir.exitCode).toBe(0);
+			expect(
+				(JSON.parse(cleanDir.stdout) as { filesChecked: string[] }).filesChecked,
+			).toEqual([]);
+
+			// 7. Strict validation: nonexistent positional paths (with or without HEAD) fail with FileNotFoundError
+			const typoWithHead = runCli(
+				["diff", "HEAD", "packages/a/src/typo.ts", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(typoWithHead.exitCode).toBe(1);
+			expect(JSON.parse(typoWithHead.stderr).error).toBe("FileNotFoundError");
+
+			const typoDirWithHead = runCli(
+				["diff", "HEAD", "packages/no-such-dir", "--format", "json"],
+				{ cwd: tmpDir },
+			);
+			expect(typoDirWithHead.exitCode).toBe(1);
+			expect(JSON.parse(typoDirWithHead.stderr).error).toBe("FileNotFoundError");
+
+			const typoNoHead = runCli(["diff", "packages/a/src/typo.ts", "--format", "json"], {
+				cwd: tmpDir,
+			});
+			expect(typoNoHead.exitCode).toBe(1);
+			expect(JSON.parse(typoNoHead.stderr).error).toBe("FileNotFoundError");
+
+			// 8. Invalid git ref still surfaces GitError instead of being misread as a file path
+			const badRef = runCli(["diff", "origin/no-such-branch", "--format", "json"], {
+				cwd: tmpDir,
+			});
+			expect(badRef.exitCode).toBe(1);
+			expect(JSON.parse(badRef.stderr).error).toBe("GitError");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 25_000);
 
 	test("compiled dist/typeprobe executable runs standalone from temp dir with --cost", () => {
 		const ext = process.platform === "win32" ? ".exe" : "";

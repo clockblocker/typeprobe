@@ -23,12 +23,20 @@ export const diffCommand = Command.make(
 	{
 		baseRef: Argument.String("base-ref").pipe(
 			Argument.optional,
-			Argument.withDescription("Git base ref to compare against (default: HEAD)."),
+			Argument.withDescription(
+				"Git base ref to compare against (default: HEAD; if omitted and the first arg is a file/directory path, defaults to HEAD).",
+			),
+		),
+		paths: Argument.String("paths").pipe(
+			Argument.atLeast(0),
+			Argument.withDescription(
+				"Optional file or directory paths to scope diff (e.g. `typeprobe diff HEAD src/types.ts` or `typeprobe diff HEAD -- packages/a/src`).",
+			),
 		),
 		files: Flag.String("files").pipe(
 			Flag.atLeast(0),
 			Flag.withDescription(
-				"Limit diff to specific file path(s) (repeatable or comma-separated, e.g. --files a.ts,b.ts).",
+				"Limit diff to specific file or directory path(s) (repeatable or comma-separated, e.g. --files a.ts,b.ts; merges with positional paths).",
 			),
 		),
 		failOnRegressions: Flag.Boolean("fail-on-regressions").pipe(
@@ -65,12 +73,13 @@ export const diffCommand = Command.make(
 				return yield* new TargetParseError({
 					input: config.files.join(","),
 					message: "No valid file paths provided to --files.",
-					hint: "Pass one or more file paths via repeatable --files a.ts --files b.ts or comma-separated --files a.ts,b.ts.",
+					hint: "Pass one or more file/directory paths via positional args or --files a.ts,b.ts.",
 				});
 			}
+			const combinedPaths = [...config.paths, ...parsedFiles];
 			const output = yield* tp.diff({
-				baseRef: Option.getOrUndefined(config.baseRef) ?? "HEAD",
-				files: parsedFiles.length > 0 ? parsedFiles : undefined,
+				baseRef: Option.getOrUndefined(config.baseRef),
+				files: combinedPaths.length > 0 ? combinedPaths : undefined,
 				project: shared.project,
 				failOnRegressions: config.failOnRegressions,
 				allow: config.allow,

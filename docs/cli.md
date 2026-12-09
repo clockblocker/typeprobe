@@ -74,11 +74,14 @@ typeprobe audit package.json --readable --format json
 
 **When to use it:** Check a PR or local branch for exported type drift, new readability regressions, or new `any` leaks before committing.
 
-Computes a semantic diff of exported type surfaces (including barrel re-exports with deduplication across changed files) between a git base ref (default `HEAD`) and the current working tree. Base files are loaded in memory via TS7's virtual FS overlay, leaving your working tree and git index untouched. Readability regressions and `any-leak` issues are always reported in `newIssues`/`resolvedIssues`.
+Computes a semantic diff of exported type surfaces (including barrel re-exports with deduplication across changed files) between a git base ref (default `HEAD`) and the current working tree. Base files are loaded in memory via TS7's virtual FS overlay, leaving your working tree and git index untouched. Readability regressions and `any-leak` issues are always reported in `newIssues`/`resolvedIssues` and summarized inline on compact headers (e.g. `[REGRESSION: any, Omit, intersection]`). Supports `git diff`-style positional file and directory scoping (`--` separator optional).
 
 ```bash
 typeprobe diff HEAD --fail-on-regressions
 typeprobe diff origin/main --fail-on-regressions --full
+typeprobe diff HEAD packages/a/src packages/b/src/types.ts --fail-on-regressions
+typeprobe diff HEAD -- packages/a/src/types.ts
+typeprobe diff packages/a/src/types.ts                   # omits ref -> defaults to HEAD
 typeprobe diff HEAD~1 --files src/api.ts,src/schema.ts --format json
 ```
 
@@ -86,8 +89,9 @@ typeprobe diff HEAD~1 --files src/api.ts,src/schema.ts --format json
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `[base-ref]` | `HEAD` | Git ref to compare the working tree against. |
-| `--files <path>` | all changed `.ts`/`.tsx` | Filter diff to specific file path(s) — repeatable (`--files a.ts --files b.ts`) or comma-separated (`--files a.ts,b.ts`). Fails with `FileNotFoundError` if any path exists in neither the working tree nor `base-ref`. |
+| `[base-ref]` | `HEAD` | Git ref to compare the working tree against. If omitted and the first positional argument is a file/directory path (on disk or in `HEAD`), defaults to `HEAD` and treats all positional args as paths. |
+| `[paths...]` | all changed `.ts`/`.tsx` | Optional variadic file paths or directory prefixes (supports `--` separator, just like `git diff HEAD -- <paths...>`). Merges with `--files` and fails with `FileNotFoundError` if any path exists in neither the working tree nor `base-ref`. |
+| `--files <path>` | all changed `.ts`/`.tsx` | Filter diff to specific file or directory path(s) — repeatable (`--files a.ts --files b.ts`) or comma-separated (`--files a.ts,b.ts`); merges with positional `[paths...]`. Fails with `FileNotFoundError` if any path exists in neither the working tree nor `base-ref`. |
 | `--fail-on-regressions` | `false` | Exit `1` if any added or modified export introduces new readability issues or new `any` leaks. |
 | `--allow <fragment>` | `[]` | Repeatable exact printed fragment to ignore in readability checks. |
 | `--full` | `false` | Print full untruncated before/after signatures in compact output (sets `--max-chars 0` unless `--max-chars` is specified). |

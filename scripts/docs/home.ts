@@ -187,11 +187,11 @@ const CLI_PREVIEWS: readonly CliPreview[] = [
 	{
 		id: "diff",
 		name: "diff",
-		desc: "Follows barrel re-exports and diffs exported type surfaces in memory against any git ref, flagging readability and <code>any-leak</code> regressions.",
-		cmd: "typeprobe diff HEAD --fail-on-regressions",
+		desc: "Follows barrel re-exports, supports positional file/dir scoping, and tags inline <code>[REGRESSION: ...]</code> reasons against any git ref in memory.",
+		cmd: "typeprobe diff HEAD src/api.ts --fail-on-regressions",
 		lines: [
 			'<span class="o-head"># Type Surface Diff vs HEAD (1 files | +0 -0 ~1 | 1 regression)</span>',
-			'<span class="o-warn">~</span> src/api.ts:12 <span class="o-head">createClient</span> <span class="o-dim">(function)</span> <span class="o-bad">[REGRESSION]</span>',
+			'<span class="o-warn">~</span> src/api.ts:12 <span class="o-head">createClient</span> <span class="o-dim">(function)</span> <span class="o-bad">[REGRESSION: Omit]</span>',
 			'    <span class="o-dim">-</span> (opts: <span class="o-type">ClientOptions</span>) =&gt; <span class="o-type">Client</span>',
 			'    <span class="o-ok">+</span> (opts: <span class="o-type">Omit&lt;ClientOptions, "token"&gt;</span>) =&gt; <span class="o-type">Client</span>',
 			'    <span class="o-bad">! [utility-type]</span> Unresolved utility type `Omit&lt;ClientOptions, "token"&gt;`',

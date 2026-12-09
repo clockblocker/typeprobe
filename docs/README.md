@@ -1,18 +1,17 @@
-# typeprobe v5 Documentation
+# typeprobe Documentation
 
 Live site: **[https://clockblocker.github.io/typeprobe/](https://clockblocker.github.io/typeprobe/)**
 
 ## Pages
 
-- **[Overview](./index.md)** — problem statement, 30-second quick start, 7-command summary, verified ROI, and coding-agent setup.
-- **[CLI Reference](./cli.md)** — complete flag reference, smart defaults, and examples for `audit`, `diff`, `hover`, `api`, `eval`, `trace`, and `guide`.
-- **[Testing Library (`typeprobe/testing`)](./testing.md)** — async test assertions, completion locks, readability rules, fixture patterns, and Effect v4 `Typeprobe` service usage.
-- **[Benchmarks & Field Notes](./benchmarks.md)** — blinded A/B protocol, 4-arm `better-gh` numbers, honest tradeoffs, and failure modes that shaped v5.
-- **[Type-Craft & Monorepo Guide](./type-craft.md)** — the 6 type-craft & stopping rules, thin `CodecLike` patterns, Bun workspace exports, `@effect/tsgo`, and CI / `AGENTS.md` integration.
-- **[Architecture & Compiler Model](./architecture.md)** — TS7 virtual FS overlays, compiler resolution order, lazy TS6 shared-worker `surface` vs `check` cost counting, and single-binary compilation.
+- **[Overview](./index.md)** — quick start, 7-command summary, and coding-agent setup.
+- **[CLI Reference](./cli.md)** — commands, flags, defaults, and exit codes.
+- **[Testing Library](./testing.md)** — async test assertions, completion locks, readability rules, and Effect v4 service usage.
+- **[Type-Craft Guide](./type-craft.md)** — patterns for deep modules behind thin interfaces, `eval` probes, and monorepo CI gates.
+- **[Architecture](./architecture.md)** — TS7 engine, virtual FS overlays, binary resolution, lazy TS6 cost checking, and single-binary builds.
 
-## Local Docs Build
+## Local Build
 
 ```bash
-bun run docs:build   # builds static HTML into site/ and validates all internal links
+bun run docs:build   # builds static HTML into site/ and validates internal links
 ```

@@ -197,7 +197,6 @@ export function renderPage(input: RenderPageInput): string {
 					<nav class="footer-links" aria-label="Footer">
 						<a href="./cli.html">CLI</a>
 						<a href="./testing.html">Testing</a>
-						<a href="./benchmarks.html">Benchmarks</a>
 						<a href="./type-craft.html">Type-Craft</a>
 						<a href="./architecture.html">Architecture</a>
 						<a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub</a>

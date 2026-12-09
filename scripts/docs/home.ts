@@ -17,59 +17,61 @@ function edLine(num: number, tsCode: string): string {
 
 function renderInspector(): string {
 	const beforePopLines = [
-		'<span class="pop-line"><span class="tok-keyword">const</span> GitHubOperationDataSchemas: S.<span class="tok-type">Struct</span>&lt;{ <span class="tok-keyword">readonly</span> GetPRChecks: S.<span class="tok-type">Struct</span>&lt;{</span>',
-		'<span class="pop-line">  <span class="tok-keyword">readonly</span> repository: S.<span class="tok-type">Struct</span>&lt;{ <span class="tok-keyword">readonly</span> pullRequest: S.<span class="tok-type">Struct</span>&lt;{ <span class="tok-keyword">readonly</span> commits:</span>',
-		'<span class="pop-line">  S.<span class="tok-type">Struct</span>&lt;{ <span class="tok-keyword">readonly</span> nodes: S.<span class="tok-type">Array</span>&lt;S.<span class="tok-type">Struct</span>&lt;{ <span class="tok-keyword">readonly</span> commit: S.<span class="tok-type">Struct</span>&lt;{ ... }&gt;;</span>',
-		'<span class="pop-line"><span class="pop-trunc">  ... 39,400+ more characters (depth 37, 24,075 inst) ...</span> }&gt;</span>',
+		'<span class="pop-line"><span class="tok-keyword">const</span> OrderSchema: S.<span class="tok-type">Struct</span>&lt;{ <span class="tok-keyword">readonly</span> id: S.<span class="tok-type">String</span>; <span class="tok-keyword">readonly</span> customer: S.<span class="tok-type">Struct</span>&lt;{</span>',
+		'<span class="pop-line">  <span class="tok-keyword">readonly</span> id: S.<span class="tok-type">String</span>; <span class="tok-keyword">readonly</span> email: S.<span class="tok-type">String</span>; <span class="tok-keyword">readonly</span> billing: S.<span class="tok-type">Struct</span>&lt;{ ... }&gt;;</span>',
+		'<span class="pop-line">  <span class="tok-keyword">readonly</span> shipping: S.<span class="tok-type">Struct</span>&lt;{ ... }&gt;; }&gt;; <span class="tok-keyword">readonly</span> items: S.<span class="tok-type">$Array</span>&lt;S.<span class="tok-type">Struct</span>&lt;{</span>',
+		'<span class="pop-line">  <span class="tok-keyword">readonly</span> sku: S.<span class="tok-type">String</span>; <span class="tok-keyword">readonly</span> qty: S.<span class="tok-type">Number</span>; <span class="tok-keyword">readonly</span> meta: S.<span class="tok-type">Any</span>; }&gt;&gt;; }&gt;</span>',
 	].join("");
 
 	const afterPopLines =
-		'<span class="pop-line"><span class="tok-keyword">const</span> GitHubOperationDataSchemas: <span class="tok-type">GitHubOperationDataSchemaMap</span></span>';
+		'<span class="pop-line"><span class="tok-keyword">const</span> OrderSchema: S.<span class="tok-type">Decoder</span>&lt;<span class="tok-type">Order</span>, <span class="tok-type">never</span>&gt;</span>';
 
 	const topLines = [
 		edLine(1, 'import * as S from "effect/Schema"'),
-		edLine(2, 'import { defineStruct, type CodecLike } from "./codec.ts"'),
-		edLine(3, 'import { GetPRData, GetPRChecksData, GetIssueData } from "./operations.ts"'),
-		edLine(4, ""),
-		edLine(5, "export interface GitHubOperationDataSchemaMap {"),
-		edLine(6, "  readonly GetPR: CodecLike<GetPRData>; readonly GetPRChecks: CodecLike<GetPRChecksData>;"),
-		edLine(7, "}"),
-		edLine(8, ""),
+		edLine(2, 'import type { Customer, LineItem } from "./types.ts"'),
+		edLine(3, ""),
+		edLine(4, "export interface Order {"),
+		edLine(
+			5,
+			"  readonly id: string; readonly customer: Customer; readonly items: readonly LineItem[];",
+		),
+		edLine(6, "}"),
+		edLine(7, ""),
 	].join("");
 
 	const hotLine = [
 		'<div class="ed-hot">',
 		'<div class="hover-pop-wrap">',
-		`<div class="hover-pop when-before"><div class="pop-sig">${beforePopLines}</div><div class="pop-foot"><span class="badge badge-danger">24,075 inst</span><span class="badge badge-danger">39,627c</span><span class="badge badge-danger">depth 37</span><span>module: 65,986 surface</span></div></div>`,
-		`<div class="hover-pop when-after"><div class="pop-sig">${afterPopLines}</div><div class="pop-foot"><span class="badge badge-mint">0 inst</span><span class="badge badge-mint">28c</span><span class="badge badge-mint">depth 0</span><span>module: 55 surface (-99.92%)</span></div></div>`,
+		`<div class="hover-pop when-before"><div class="pop-sig">${beforePopLines}</div><div class="pop-foot"><span class="badge badge-danger">305 inst</span><span class="badge badge-danger">453c</span><span class="badge badge-danger">depth 6</span><span>module: 872 surface &middot; 1 any-leak</span></div></div>`,
+		`<div class="hover-pop when-after"><div class="pop-sig">${afterPopLines}</div><div class="pop-foot"><span class="badge badge-mint">0 inst</span><span class="badge badge-mint">23c</span><span class="badge badge-mint">depth 1</span><span>module: 4 surface &middot; 0 issues</span></div></div>`,
 		"</div>",
-		'<div class="ed-line"><span class="ed-ln" aria-hidden="true">9</span><span class="ed-lc">',
+		'<div class="ed-line"><span class="ed-ln" aria-hidden="true">8</span><span class="ed-lc">',
 		'<span class="tok-keyword">export</span> <span class="tok-keyword">const</span> ',
-		'<span class="hover-target">GitHubOperationDataSchemas</span>',
+		'<span class="hover-target">OrderSchema</span>',
 		'<span class="when-before"> <span class="tok-op">=</span> S.<span class="tok-type">Struct</span>({</span>',
-		'<span class="when-after"><span class="tok-op">:</span> <span class="tok-type">GitHubOperationDataSchemaMap</span> <span class="tok-op">=</span> <span class="tok-fn">defineStruct</span>({</span>',
+		'<span class="when-after"><span class="tok-op">:</span> S.<span class="tok-type">Decoder</span>&lt;<span class="tok-type">Order</span>&gt; <span class="tok-op">=</span> S.<span class="tok-type">Struct</span>({</span>',
 		"</span></div>",
 		"</div>",
 	].join("");
 
 	const bottomLines = [
-		edLine(10, "  GetPR: GetPRDataSchema, GetPRChecks: GetPRChecksDataSchema,"),
-		edLine(11, "  GetIssue: GetIssueDataSchema, // every field checked — zero casts"),
-		edLine(12, "})"),
+		edLine(9, "  id: S.String, customer: CustomerSchema,"),
+		edLine(10, "  items: S.Array(LineItemSchema),"),
+		edLine(11, "})"),
 	].join("");
 
 	return [
 		'<section class="inspector tp-vesper" data-state="before" aria-label="Before and after hover readability comparison">',
 		'<div class="inspector-head">',
 		'<div class="inspector-dots" aria-hidden="true"><span></span><span></span><span></span></div>',
-		'<div class="inspector-file"><span class="ts-badge">TS</span><span>src/generated/github-schemas.ts</span></div>',
+		'<div class="inspector-file"><span class="ts-badge">TS</span><span>src/orders/schema.ts</span></div>',
 		'<div class="seg" role="group" aria-label="Hover comparison state">',
-		'<button class="seg-btn" type="button" data-inspect="before" aria-pressed="true">Before <span class="seg-meta">39,627c</span></button>',
-		'<button class="seg-btn" type="button" data-inspect="after" aria-pressed="false">After <span class="seg-meta">28c</span></button>',
+		'<button class="seg-btn" type="button" data-inspect="before" aria-pressed="true">Before <span class="seg-meta">453c</span></button>',
+		'<button class="seg-btn" type="button" data-inspect="after" aria-pressed="false">After <span class="seg-meta">23c</span></button>',
 		"</div>",
 		"</div>",
 		`<div class="inspector-stage">${topLines}${hotLine}${bottomLines}</div>`,
-		'<div class="inspector-caption"><span>Measured on <code>better-gh</code> (207 exports) with <code>typeprobe audit --readable --no-any --cost</code> &middot; <a href="./benchmarks.html">Full A/B data &rarr;</a></span><span>Click <code>After</code> to compare</span></div>',
+		'<div class="inspector-caption"><span>Unannotated combinator export vs. explicit module boundary &middot; <a href="./type-craft.html#interface-patterns">Type-Craft Guide &rarr;</a></span><span>Click <code>After</code> to compare</span></div>',
 		"</section>",
 	].join("");
 }
@@ -77,7 +79,7 @@ function renderInspector(): string {
 export function renderHomeHero(version: string, lead?: string): string {
 	const rawLead =
 		lead ??
-		"Inspect, benchmark, and gate TypeScript exported type surfaces — built on TypeScript 7.\n\n`tsc --noEmit` proves code compiles, but stays blind while exported types turn into 40 KB hover walls, recursion collapses silently leak `any`, autocomplete breaks, and instantiation counts explode — leaving humans and coding agents grepping `node_modules/**/*.d.ts` or writing throwaway compiler scripts.";
+		"Audit, diff, and gate TypeScript exported type surfaces — built on TypeScript 7.\n\n`tsc --noEmit` proves code compiles, not that module boundaries stay clean. `typeprobe` catches hover walls, silent `any` leaks, broken autocomplete, and runaway instantiations when cleaning up a codebase or designing deep modules behind thin interfaces.";
 	const paragraphs = rawLead
 		.split(/\n\n+/)
 		.map((p) => p.trim())
@@ -97,7 +99,7 @@ export function renderHomeHero(version: string, lead?: string): string {
 		'<div class="hero-actions">',
 		'<a class="btn btn-primary" href="#quick-start">Quick Start <span class="arrow" aria-hidden="true">&rarr;</span></a>',
 		'<a class="btn" href="./cli.html">CLI Reference</a>',
-		'<a class="btn btn-ghost" href="./benchmarks.html">Benchmarks &amp; Field Notes</a>',
+		'<a class="btn btn-ghost" href="./type-craft.html">Type-Craft Guide</a>',
 		"</div>",
 		'<div class="quick-pills">',
 		`<button class="quick-pill" type="button" data-copy="${escapeHtml(AUDIT_CMD)}" aria-label="Copy typeprobe audit command">`,
@@ -131,10 +133,7 @@ function renderAgentsMdLines(): readonly string[] {
 			if (line.startsWith("## ")) {
 				return `<span class="o-head">${escapeHtml(line)}</span>`;
 			}
-			return escapeHtml(line).replace(
-				/`([^`]+)`/g,
-				'<span class="o-warn">`$1`</span>',
-			);
+			return escapeHtml(line).replace(/`([^`]+)`/g, '<span class="o-warn">`$1`</span>');
 		});
 }
 
@@ -142,65 +141,35 @@ const CLI_PREVIEWS: readonly CliPreview[] = [
 	{
 		id: "audit",
 		name: "audit",
-		desc: "Reports readability issues and <code>any-leak</code> inline (separate <code>--readable</code> / <code>--no-any</code> gates) plus shared-worker <code>surface</code> + <code>check</code> budgets.",
-		cmd: "typeprobe audit src/schema/issues.ts --readable --no-any --cost",
+		desc: "Readability issues, <code>any</code> leaks, and <code>surface</code> + <code>check</code> costs across a module.",
+		cmd: "typeprobe audit src/orders/users.ts --readable --no-any --cost",
 		lines: [
-			'<span class="o-head">## src/schema/issues.ts (12 symbols | 5 issues | 148 nodes | max-depth 7 | surface: 420 inst, 286 types | check: 3,810 inst, 1,420 types)</span>',
-			'- <span class="o-head">parseChecks</span> <span class="o-dim">(const, L19) [1 inst, 2 types | 3c, d1]</span>: <span class="o-bad">any</span>',
-			'    <span class="o-bad">! [any-leak]</span> Type leaks `any`.',
-			'- <span class="o-head">LegacyIssue</span> <span class="o-dim">(type, L34) [88 inst, 64 types | 940c, d7]</span>: <span class="o-type">Pick&lt;Issue, "id" | "state"&gt; &amp; { readonly extra: string; }</span> <span class="o-dim">&hellip; (940 chars)</span>',
-			'    <span class="o-warn">! [utility-type]</span> Unresolved utility type `Pick&lt;Issue, "id" | "state"&gt;` <span class="o-dim">(&times;3)</span>',
-			'    <span class="o-warn">! [object-intersection]</span> Unresolved object intersection `&amp; { readonly extra: string; }`',
-			'- <span class="o-head">IssueSchema</span> <span class="o-dim">(const, L8) [18 inst, 22 types | 16c, d2]</span>: <span class="o-type">CodecLike&lt;Issue&gt;</span>',
-			"",
-			'<span class="o-head">## Gate Violations (5: 3 utility-type, 1 any-leak, 1 object-intersection)</span>',
-			'- <span class="o-bad">[any-leak]</span> src/schema/issues.ts:19 (parseChecks): Type leaks `any`.',
-			'- <span class="o-warn">[utility-type]</span> src/schema/issues.ts:34 (LegacyIssue): Unresolved utility type `Pick&lt;Issue, "id" | "state"&gt;` <span class="o-dim">(&times;3)</span>',
-			'- <span class="o-warn">[object-intersection]</span> src/schema/issues.ts:34 (LegacyIssue): Unresolved object intersection `&amp; { readonly extra: string; }`',
-		],
-	},
-	{
-		id: "eval",
-		name: "eval",
-		desc: "Isolated single-file mode by default (<code>--full-project</code> opt-out) with virtual <code>--file &lt;path&gt;</code> placement and a 20s <code>--timeout</code> watchdog — benchmark designs or <code>/*|*/</code> completions in memory.",
-		cmd: "typeprobe eval --file tests/types/probe.ts --cost --no-any -p tsconfig.json < candidate-ab.ts",
-		lines: [
-			'<span class="o-head">## Inferred Types (surface: 214 inst, 162 types | check: 842 inst, 391 types)</span>',
-			'- <span class="o-head">RawIssue</span> <span class="o-dim">(const, L3) [196 inst, 140 types | 184c, d4]</span>: <span class="o-type">S.Struct&lt;{ readonly id: S.String; readonly state: S.Literals&lt;readonly ["OPEN", "CLOSED"]&gt;; }&gt;</span>',
-			'- <span class="o-head">WrappedIssue</span> <span class="o-dim">(const, L4) [18 inst, 22 types | 16c, d2]</span>: <span class="o-type">CodecLike&lt;Issue&gt;</span>',
-		],
-	},
-	{
-		id: "api",
-		name: "api",
-		desc: "Isolated virtual tsconfig for installed packages, own members capped safely when targeted (40 members / 4,000 chars), and <code>--grep</code> member filters.",
-		cmd: 'typeprobe api typescript/unstable/async Checker --grep "Export|Alias" -p tsconfig.json',
-		lines: [
-			'<span class="o-head"># typescript/unstable/async (1/92 exports)</span>',
-			'- <span class="o-head">Checker</span> <span class="o-dim">(class &mdash; node_modules/typescript/dist/api/async/api.d.ts:207)</span>: <span class="o-type">class Checker</span> {',
-			'    getExportSpecifierLocalTargetSymbol(node: <span class="o-type">Node</span>): <span class="o-type">Promise&lt;Symbol | undefined&gt;</span>;',
-			'    getAliasedSymbol(symbol: <span class="o-type">Symbol</span>): <span class="o-type">Promise&lt;Symbol&gt;</span>;',
-			'    getExportsOfModule(symbol: <span class="o-type">Symbol</span>): <span class="o-type">Promise&lt;readonly Symbol[]&gt;</span>;',
-			'    <span class="o-dim">/* 5/71 members matching /Export|Alias/ */</span> }',
+			'<span class="o-head">## src/orders/users.ts (3 symbols | 4 issues | 150 chars | max-depth 1 | surface: 22 inst, 26 types | check: 20 inst, 25 types)</span>',
+			'- <span class="o-head">PublicUser</span> <span class="o-dim">(type, L2) [22 inst, 24 types | 67c, d1]</span>: <span class="o-type">type PublicUser = Omit&lt;Base, "secret"&gt; &amp; { readonly role: string; }</span>',
+			'    <span class="o-warn">! [object-intersection]</span> Omit&lt;Base, "secret"&gt; &amp; { readonly role: string; } intersects an object type; a single flattened object type reads better.',
+			'    <span class="o-warn">! [utility-type]</span> Omit&lt;Base, "secret"&gt; is unresolved: TypeScript printed Omit&lt;...&gt; instead of the type it produces.',
+			'- <span class="o-head">parseMeta</span> <span class="o-dim">(const, L3) [0 inst, 1 types | 17c, d1]</span>: <span class="o-bad">(raw: any) =&gt; any</span>',
+			'    <span class="o-bad">! [any-leak]</span> Printed type leaks `any`, weakening type safety. <span class="o-dim">(&times;2)</span>',
+			'- <span class="o-head">CleanUser</span> <span class="o-dim">(interface, L4) [0 inst, 1 types | 66c, d1]</span>: <span class="o-type">interface CleanUser { readonly id: string; readonly role: string }</span>',
 		],
 	},
 	{
 		id: "diff",
 		name: "diff",
-		desc: "Follows barrel re-exports, supports positional file/dir scoping, and tags inline <code>[REGRESSION: ...]</code> reasons against any git ref in memory.",
+		desc: "In-memory semantic type diff against a git ref with regression gating.",
 		cmd: "typeprobe diff HEAD src/api.ts --fail-on-regressions",
 		lines: [
 			'<span class="o-head"># Type Surface Diff vs HEAD (1 files | +0 -0 ~1 | 1 regression)</span>',
 			'<span class="o-warn">~</span> src/api.ts:12 <span class="o-head">createClient</span> <span class="o-dim">(function)</span> <span class="o-bad">[REGRESSION: Omit]</span>',
 			'    <span class="o-dim">-</span> (opts: <span class="o-type">ClientOptions</span>) =&gt; <span class="o-type">Client</span>',
 			'    <span class="o-ok">+</span> (opts: <span class="o-type">Omit&lt;ClientOptions, "token"&gt;</span>) =&gt; <span class="o-type">Client</span>',
-			'    <span class="o-bad">! [utility-type]</span> Unresolved utility type `Omit&lt;ClientOptions, "token"&gt;`',
+			'    <span class="o-bad">! [utility-type]</span> Omit&lt;ClientOptions, "token"&gt; is unresolved: TypeScript printed Omit&lt;...&gt; instead of the type it produces.',
 		],
 	},
 	{
 		id: "hover",
 		name: "hover",
-		desc: "Untruncated TS7 inspection by default, exact VS Code LSP expandable tooltips (<code>--verbosity 0|1|2</code>), inline readability + <code>any-leak</code> checks, or LSP cursor completions.",
+		desc: "Symbol hovers, expandable LSP tooltips (<code>--verbosity</code>), or cursor completion checks.",
 		cmd: "typeprobe hover src/fixture.ts:12:33 --completions --contains OPEN,CLOSED",
 		lines: [
 			'<span class="o-head"># src/fixture.ts:12:33 (2 completions)</span>',
@@ -209,9 +178,30 @@ const CLI_PREVIEWS: readonly CliPreview[] = [
 		],
 	},
 	{
+		id: "api",
+		name: "api",
+		desc: "TS7-resolved package exports and filtered members without grepping <code>.d.ts</code> files.",
+		cmd: 'typeprobe api typescript/unstable/async Checker --grep "Export|Alias" -p tsconfig.json',
+		lines: [
+			'<span class="o-head"># typescript/unstable/async (1/92 exports)</span>',
+			'- <span class="o-head">Checker</span> <span class="o-dim">(class &mdash; node_modules/typescript/dist/api/async/api.d.ts:207)</span>: <span class="o-type">class Checker</span> { getExportSpecifierLocalTargetSymbol(node: <span class="o-type">Node</span>): <span class="o-type">Promise&lt;Symbol | undefined&gt;</span>; getAliasedSymbol(symbol: <span class="o-type">Symbol</span>): <span class="o-type">Promise&lt;Symbol&gt;</span>; getImmediateAliasedSymbol(symbol: <span class="o-type">Symbol</span>): <span class="o-type">Promise&lt;Symbol | undefined&gt;</span>; getExportsOfModule(symbol: <span class="o-type">Symbol</span>): <span class="o-type">Promise&lt;readonly Symbol[]&gt;</span>; getMemberInModuleExports(symbol: <span class="o-type">Symbol</span>, name: <span class="o-type">string</span>): <span class="o-type">Promise&lt;Symbol | undefined&gt;</span>; <span class="o-dim">/* 5/71 members matching /Export|Alias/ */</span> }',
+		],
+	},
+	{
+		id: "eval",
+		name: "eval",
+		desc: "Benchmark candidate types or <code>/*|*/</code> completions via stdin with zero scratch files.",
+		cmd: "typeprobe eval -p tsconfig.json --cost --no-any <<< 'import * as S from \"effect/Schema\"; export const Raw = S.Struct({ id: S.String }); export const Boundary: S.Decoder<{ readonly id: string }> = Raw;'",
+		lines: [
+			'<span class="o-head">## Inferred Types (surface: 45 inst, 131 types | check: 545 inst, 502 types)</span>',
+			'- <span class="o-head">Raw</span> <span class="o-dim">(const, L1) [45 inst, 125 types | 36c, d2]</span>: <span class="o-type">S.Struct&lt;{ readonly id: S.String; }&gt;</span>',
+			'- <span class="o-head">Boundary</span> <span class="o-dim">(const, L1) [0 inst, 27 types | 42c, d2]</span>: <span class="o-type">S.Decoder&lt;{ readonly id: string; }, never&gt;</span>',
+		],
+	},
+	{
 		id: "trace",
 		name: "trace",
-		desc: "Wraps TS7 <code>--generateTrace</code> into directory rollups, slowest files, hot <code>file:line:col</code> expressions with snippets, and depth-limit counts.",
+		desc: "TS7 check-time breakdown by directory, file, and hot expression.",
 		cmd: "typeprobe trace -p tsconfig.json --top 15",
 		lines: [
 			'<span class="o-head"># TS7 Typecheck Trace (tsconfig.json | wall 337.6ms | cpu 835.2ms | 46 files)</span>',
@@ -226,7 +216,7 @@ const CLI_PREVIEWS: readonly CliPreview[] = [
 	{
 		id: "guide",
 		name: "guide",
-		desc: "Emit the 3-line <code>AGENTS.md</code> block (synced directly from <code>src/guide-snippets.ts</code>), full CLI cheat sheet, or <code>--testing</code> reference.",
+		desc: "Built-in CLI cheat sheet, <code>--testing</code> reference, and <code>--agents-md</code> snippet.",
 		cmd: "typeprobe guide --agents-md",
 		lines: renderAgentsMdLines(),
 	},
@@ -242,37 +232,37 @@ const COMMAND_CARDS: readonly CommandCard[] = [
 	{
 		sub: "audit",
 		href: "./cli.html#typeprobe-audit",
-		desc: "Audit files, barrels, and deduplicated package.json exports for readability, silent any leaks, and shared-worker surface + check budgets.",
-	},
-	{
-		sub: "eval",
-		href: "./cli.html#typeprobe-eval",
-		desc: "Benchmark candidate types (--cost --no-any) or lock /*|*/ completions via stdin or virtual --file <path> — isolated by default, zero scratch files.",
-	},
-	{
-		sub: "api",
-		href: "./cli.html#typeprobe-api",
-		desc: "Explore TS7-resolved package exports (isolated virtual tsconfig), own members, and --grep member filters — zero .d.ts grep loops.",
+		desc: "Readability, any-leak, and cost gates",
 	},
 	{
 		sub: "diff",
 		href: "./cli.html#typeprobe-diff",
-		desc: "Diff exported type surfaces (including barrel re-exports) against any git ref in memory via TS7 virtual FS overlays.",
+		desc: "Exported type diffs against git refs",
 	},
 	{
 		sub: "hover",
 		href: "./cli.html#typeprobe-hover",
-		desc: "Inspect symbols, exact VS Code LSP tooltips (--verbosity 0|1|2), or cursor completions in a single warm TS7 session.",
+		desc: "Hovers, LSP tooltips, and completions",
+	},
+	{
+		sub: "api",
+		href: "./cli.html#typeprobe-api",
+		desc: "Package and module export lookup",
+	},
+	{
+		sub: "eval",
+		href: "./cli.html#typeprobe-eval",
+		desc: "In-memory snippet probes and benchmarks",
 	},
 	{
 		sub: "trace",
 		href: "./cli.html#typeprobe-trace",
-		desc: "Profile whole-project TS7 check time (--generateTrace) into directory rollups, slowest files, hot file:line:col expressions, and depth limits.",
+		desc: "Whole-project TS7 check profiling",
 	},
 	{
 		sub: "guide",
 		href: "./cli.html#typeprobe-guide",
-		desc: "Print the 7-command cheat sheet, Type-Craft stopping rules, testing reference (--testing), or AGENTS.md block (--agents-md).",
+		desc: "Cheat sheet and AGENTS.md output",
 	},
 ];
 
@@ -281,7 +271,6 @@ interface ReadCard {
 	readonly title: string;
 	readonly href: string;
 	readonly desc: string;
-	readonly wide?: boolean;
 }
 
 const READ_CARDS: readonly ReadCard[] = [
@@ -289,32 +278,25 @@ const READ_CARDS: readonly ReadCard[] = [
 		kicker: "Reference",
 		title: "CLI Reference",
 		href: "./cli.html",
-		desc: "Every command, flag, smart default, watchdog timeout, exit code, and compact vs JSON output contract.",
+		desc: "Every command, flag, default, exit code, and usage example.",
 	},
 	{
 		kicker: "Reference",
-		title: "Testing Library (typeprobe/testing)",
+		title: "Testing Library",
 		href: "./testing.html",
-		desc: "Async bun:test / Vitest assertions, completion locks, readability rules, and Effect v4 Typeprobe service usage.",
-	},
-	{
-		kicker: "Evidence",
-		title: "Benchmarks & Field Notes",
-		href: "./benchmarks.html",
-		desc: "Blinded A/B protocol, verified 4-arm better-gh results, honest wall-time tradeoffs, and real failure modes that shaped v5.",
-		wide: true,
+		desc: "Async bun:test / Vitest assertions, completion locks, readability rules, and Effect v4 service.",
 	},
 	{
 		kicker: "Guide",
-		title: "Type-Craft & Monorepo Guide",
+		title: "Type-Craft Guide",
 		href: "./type-craft.html",
-		desc: "The 6 type-craft & stopping rules, CodecLike wrappers, Bun workspaces, conditional exports, @effect/tsgo, and CI gates.",
+		desc: "Patterns for deep modules behind thin interfaces, eval probes, and monorepo CI gates.",
 	},
 	{
 		kicker: "Internals",
-		title: "Architecture & Compiler Model",
+		title: "Architecture",
 		href: "./architecture.html",
-		desc: "TS7 virtual FS overlays, 6-step binary resolution, lazy shared-worker TS6 cost counting, watchdog timeouts, and single-binary builds.",
+		desc: "TS7 virtual FS overlays, binary resolution, lazy TS6 cost checking, and single-binary builds.",
 	},
 ];
 
@@ -353,22 +335,6 @@ function renderCliExplorer(): string {
 	return `<div class="cli-explorer"><div class="cli-tabs" role="tablist" aria-label="CLI commands">${tabs}</div>${panels}</div>`;
 }
 
-function renderEvidenceSection(): string {
-	return [
-		'<section class="home-section">',
-		'<h2 id="evidence-roi">Evidence &amp; ROI<a class="heading-anchor" href="#evidence-roi" aria-label="Link to Evidence & ROI">#</a></h2>',
-		"<p>Blinded 4-arm A/B evaluation on <code>better-gh</code> (Effect v4 GraphQL schema codegen across 207 exported symbols and 44 <code>any</code> normalizers in <code>GitHubClient.ts</code> — Treatment D vs. Baseline &amp; Control A):</p>",
-		'<div class="metric-grid">',
-		'<div class="metric"><span class="metric-label">Exported <code>surface</code> inst</span><span class="metric-delta">-99.92%</span><span class="metric-values"><span class="from">65,986</span><span>&rarr;</span><span class="to">55</span></span><span class="metric-bar" aria-hidden="true"><span style="--w: 99.92%"></span></span><span class="metric-note">Strict checking with zero casts (<code>check</code>: <code>25,028</code> across +4 extra ops &amp; +6 fragments).</span></div>',
-		'<div class="metric"><span class="metric-label">Worst hover wall</span><span class="metric-delta">28c</span><span class="metric-values"><span class="from">39,627c</span><span>&rarr;</span><span class="to">28c</span></span><span class="metric-bar" aria-hidden="true"><span style="--w: 99.93%"></span></span><span class="metric-note"><code>GitHubOperationDataSchemas</code>: <code>24,075 &rarr; 0</code> inst, depth <code>37 &rarr; 0</code>.</span></div>',
-		'<div class="metric"><span class="metric-label">Silent <code>any</code> leak</span><span class="metric-delta">Caught</span><span class="metric-values"><span class="from">missed</span><span>&rarr;</span><span class="to">0 any</span></span><span class="metric-bar" aria-hidden="true"><span style="--w: 100%"></span></span><span class="metric-note">Control A missed <code>GetPRChecksData</code>; every <code>typeprobe</code> arm caught it (<code>0</code> issues / <code>0</code> <code>any</code>).</span></div>',
-		'<div class="metric"><span class="metric-label">Agent repo churn</span><span class="metric-delta">0</span><span class="metric-values"><span class="from">29 files</span><span>&rarr;</span><span class="to">0</span></span><span class="metric-bar" aria-hidden="true"><span style="--w: 100%"></span></span><span class="metric-note"><code>29 &rarr; 0</code> scratch files via <code>eval</code>; <code>4+3g &rarr; 0</code> <code>Schema.d.ts</code> reads via <code>api</code>.</span></div>',
-		"</div>",
-		'<blockquote class="callout"><p><strong>Honest tradeoff:</strong> Wall time was comparable (<code>25m 34s</code> Control A vs. <code>29m 06s</code> Treatment D). The gain was not raw speed &mdash; it was catching silent <code>any</code> leaks, avoiding unchecked casts, collapsing hover depth/size, and eliminating scratch-file and <code>.d.ts</code> churn. <a href="./benchmarks.html">Read the full 4-arm benchmark &amp; field notes &rarr;</a></p></blockquote>',
-		"</section>",
-	].join("");
-}
-
 function renderCommandsSection(): string {
 	const cmdCards = COMMAND_CARDS.map(
 		(card) =>
@@ -377,8 +343,8 @@ function renderCommandsSection(): string {
 
 	return [
 		'<section class="home-section">',
-		'<h2 id="the-7-commands">The 7 Commands<a class="heading-anchor" href="#the-7-commands" aria-label="Link to The 7 Commands">#</a></h2>',
-		"<p>Seven commands in one standalone Effect v4 binary, sharing a warm TS7 engine and a built-in <code>--timeout</code> watchdog (<code>20s</code> fast / <code>60s</code> batch / <code>120s</code> trace). Tabs show real compact output:</p>",
+		'<h2 id="commands">Commands<a class="heading-anchor" href="#commands" aria-label="Link to Commands">#</a></h2>',
+		"<p>Seven commands in one binary, sharing a warm TS7 engine and a built-in <code>--timeout</code> watchdog:</p>",
 		renderCliExplorer(),
 		`<div class="cmd-grid">${cmdCards}</div>`,
 		"</section>",
@@ -386,10 +352,10 @@ function renderCommandsSection(): string {
 }
 
 function renderDocsSection(): string {
-	const readCards = READ_CARDS.map((card) => {
-		const cls = card.wide ? "read-card read-card-wide" : "read-card";
-		return `<a class="${cls}" href="${card.href}"><div class="read-card-top"><span class="read-kicker">${escapeHtml(card.kicker)}</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div><span class="read-title">${escapeHtml(card.title)}</span><span class="read-desc">${escapeHtml(card.desc)}</span></a>`;
-	}).join("");
+	const readCards = READ_CARDS.map(
+		(card) =>
+			`<a class="read-card" href="${card.href}"><div class="read-card-top"><span class="read-kicker">${escapeHtml(card.kicker)}</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div><span class="read-title">${escapeHtml(card.title)}</span><span class="read-desc">${escapeHtml(card.desc)}</span></a>`,
+	).join("");
 
 	return [
 		'<section class="home-section">',
@@ -401,8 +367,7 @@ function renderDocsSection(): string {
 
 export function getHomeSectionReplacements(): Readonly<Record<string, string>> {
 	return {
-		"the-7-commands": renderCommandsSection(),
-		"evidence-roi": renderEvidenceSection(),
+		commands: renderCommandsSection(),
 		documentation: renderDocsSection(),
 	};
 }

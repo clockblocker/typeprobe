@@ -1535,103 +1535,12 @@ kbd {
 	}
 }
 
-/* ---------- Home: benchmark metrics ---------- */
+/* ---------- Home: sections ---------- */
 
 .home-section {
 	margin-top: 8px;
 }
 
-.metric-grid {
-	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
-	gap: 1px;
-	margin: 24px 0;
-	overflow: hidden;
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	background: var(--border);
-}
-
-.metric {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	min-width: 0;
-	padding: 18px 16px 16px;
-	background: var(--bg);
-	transition: background 0.2s var(--ease);
-}
-
-.metric:hover {
-	background: var(--bg-elevated);
-}
-
-.metric-label {
-	color: var(--text-muted);
-	font-size: 12.5px;
-	font-weight: 500;
-	line-height: 1.35;
-}
-
-.metric-delta {
-	color: var(--mint);
-	font-size: 1.75rem;
-	font-weight: 650;
-	line-height: 1;
-	letter-spacing: -0.035em;
-	font-variant-numeric: tabular-nums;
-}
-
-.metric-values {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	gap: 6px;
-	color: var(--text-subtle);
-	font-family: var(--font-mono);
-	font-size: 12px;
-	font-variant-numeric: tabular-nums;
-}
-
-.metric-values .from {
-	text-decoration: line-through;
-	text-decoration-color: var(--danger-border);
-}
-
-.metric-values .to {
-	color: var(--text);
-	font-weight: 500;
-}
-
-.metric-bar {
-	position: relative;
-	height: 4px;
-	overflow: hidden;
-	border-radius: 999px;
-	background: var(--bg-hover);
-}
-
-.metric-bar > span {
-	display: block;
-	width: var(--w, 0%);
-	min-width: 3px;
-	height: 100%;
-	border-radius: 999px;
-	background: var(--mint);
-}
-
-.metric-note {
-	margin-top: auto;
-	color: var(--text-subtle);
-	font-size: 11.5px;
-	line-height: 1.45;
-}
-
-.metric-note code {
-	font-size: 0.95em;
-}
-
-.prose .metric code,
 .prose .cmd-card code,
 .prose .read-card code,
 .prose .cli-panel-desc code {
@@ -2306,10 +2215,6 @@ kbd {
 }
 
 @media (max-width: 720px) {
-	.metric-grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-
 	.cmd-grid {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
@@ -2408,12 +2313,6 @@ kbd {
 
 	.search-panel {
 		max-height: calc(100vh - 20px);
-	}
-}
-
-@media (max-width: 420px) {
-	.metric-grid {
-		grid-template-columns: minmax(0, 1fr);
 	}
 }
 

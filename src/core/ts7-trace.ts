@@ -11,6 +11,7 @@ import type {
 	TraceHotspot,
 	TraceLimitSummary,
 	TraceOutput,
+	TraceStragglerThread,
 } from "../schema.ts";
 import { lineStarts, positionAt, stripBom } from "./lines.ts";
 
@@ -38,6 +39,8 @@ export interface ParseTs7TraceOptions {
 export interface ParsedTs7Trace {
 	readonly wallCheckMs: number;
 	readonly cpuCheckMs: number;
+	readonly checkerThreads: number;
+	readonly stragglerThread?: TraceStragglerThread;
 	readonly totalFiles: number;
 	readonly totalHotspots: number;
 	readonly directories: TraceDirectoryRollup[];
@@ -173,6 +176,15 @@ export function parseTs7TraceEvents(
 	// 1. Pair `ph: "B"` / `ph: "E"` events per (pid, tid, name) for checkSourceFile & checkSourceFiles
 	const openStacks = new Map<string, Array<{ readonly ts: number; readonly path?: string }>>();
 	const fileUsByKey = new Map<string, { readonly path: string; us: number }>();
+	const threadStats = new Map<
+		string,
+		{
+			readonly pid: number;
+			readonly tid: number;
+			us: number;
+			readonly files: Map<string, { readonly path: string; us: number }>;
+		}
+	>();
 	let wallCheckUs = 0;
 	const limitCounts = new Map<string, number>();
 
@@ -186,7 +198,7 @@ export function parseTs7TraceEvents(
 	const rawHotspots: RawHotspot[] = [];
 	const minUs = Math.max(0, minMs) * 1000;
 
-	const addFileUs = (filePath: string, us: number): void => {
+	const addFileUs = (filePath: string, us: number, pid: number, tid: number): void => {
 		if (!filePath || us < 0) return;
 		const key = normKey(filePath);
 		const existing = fileUsByKey.get(key);
@@ -195,12 +207,27 @@ export function parseTs7TraceEvents(
 		} else {
 			fileUsByKey.set(key, { path: filePath, us });
 		}
+		const tKey = `${pid}:${tid}`;
+		let thread = threadStats.get(tKey);
+		if (!thread) {
+			thread = { pid, tid, us: 0, files: new Map() };
+			threadStats.set(tKey, thread);
+		}
+		thread.us += us;
+		const tf = thread.files.get(key);
+		if (tf) {
+			tf.us += us;
+		} else {
+			thread.files.set(key, { path: filePath, us });
+		}
 	};
 
 	for (const ev of events) {
 		const name = ev.name ?? "";
 		const ph = ev.ph ?? "";
-		const stackKey = `${ev.pid ?? 0}:${ev.tid ?? 0}:${name}`;
+		const pid = ev.pid ?? 0;
+		const tid = ev.tid ?? 0;
+		const stackKey = `${pid}:${tid}:${name}`;
 
 		if (name === "checkSourceFile") {
 			if (ph === "B" && typeof ev.ts === "number") {
@@ -213,14 +240,14 @@ export function parseTs7TraceEvents(
 				const opened = stack?.pop();
 				const evPath = typeof ev.args?.path === "string" ? ev.args.path : opened?.path;
 				if (opened && evPath) {
-					addFileUs(evPath, Math.max(0, ev.ts - opened.ts));
+					addFileUs(evPath, Math.max(0, ev.ts - opened.ts), pid, tid);
 				}
 			} else if (
 				ph === "X" &&
 				typeof ev.dur === "number" &&
 				typeof ev.args?.path === "string"
 			) {
-				addFileUs(ev.args.path, Math.max(0, ev.dur));
+				addFileUs(ev.args.path, Math.max(0, ev.dur), pid, tid);
 			}
 			continue;
 		}
@@ -423,9 +450,35 @@ export function parseTs7TraceEvents(
 		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 		.map(([name, count]) => ({ name, count }));
 
+	const checkerThreads = threadStats.size;
+	let stragglerThread: TraceStragglerThread | undefined;
+	if (checkerThreads > 1) {
+		const slowest = [...threadStats.values()].sort(
+			(a, b) => b.us - a.us || a.pid - b.pid || a.tid - b.tid,
+		)[0];
+		if (slowest && slowest.us > 0) {
+			const threadFiles = [...slowest.files.values()]
+				.sort((a, b) => b.us - a.us || a.path.localeCompare(b.path))
+				.slice(0, 5)
+				.map((f) => ({
+					file: relDisplay(f.path, baseDir),
+					ms: roundMs(f.us),
+					percent: roundPct(f.us, slowest.us),
+				}));
+			stragglerThread = {
+				tid: slowest.tid,
+				ms: roundMs(slowest.us),
+				fileCount: slowest.files.size,
+				topFiles: threadFiles,
+			};
+		}
+	}
+
 	return {
 		wallCheckMs: roundMs(wallCheckUs),
 		cpuCheckMs: roundMs(cpuCheckUs),
+		checkerThreads,
+		...(stragglerThread ? { stragglerThread } : {}),
 		totalFiles: allFiles.length,
 		totalHotspots,
 		directories,
@@ -543,6 +596,8 @@ export async function runTs7Trace(
 			wallCheckMs: parsed.wallCheckMs,
 			totalWallMs,
 			cpuCheckMs: parsed.cpuCheckMs,
+			...(parsed.checkerThreads > 0 ? { checkerThreads: parsed.checkerThreads } : {}),
+			...(parsed.stragglerThread ? { stragglerThread: parsed.stragglerThread } : {}),
 			totalFiles: parsed.totalFiles,
 			totalHotspots: parsed.totalHotspots,
 			directories: parsed.directories,

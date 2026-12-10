@@ -18,6 +18,7 @@ declare const __TYPEPROBE_DEFAULT_TS_EXE__: string | undefined;
 
 const platformPkgName = () => `@typescript/typescript-${process.platform}-${process.arch}`;
 const previewPkgName = () => `@typescript/native-preview-${process.platform}-${process.arch}`;
+const effectTsgoPlatformPkgName = () => `@effect/tsgo-${process.platform}-${process.arch}`;
 const exeSuffix = () => (process.platform === "win32" ? ".exe" : "");
 
 function normalizeWinLongPath(p: string): string {
@@ -40,8 +41,126 @@ function readPackageVersionNear(exePath: string): string {
 	return "7.x";
 }
 
+function resolveEffectTsgoBinary(
+	platformDir: string,
+	projectDir: string,
+	suffix: string,
+): string | undefined {
+	// Match installed typescript / @typescript/native gitHead via lib/upstream.json when available
+	try {
+		const upstreamPath = path.join(platformDir, "lib", "upstream.json");
+		if (fs.existsSync(upstreamPath)) {
+			const upstream = JSON.parse(fs.readFileSync(upstreamPath, "utf8")) as {
+				readonly schemaVersion?: number;
+				readonly tags?: { readonly typescript?: { readonly latest?: string } };
+				readonly components?: {
+					readonly typescript?: Record<string, { readonly gitHead?: string }>;
+				};
+			};
+			const latest = upstream.tags?.typescript?.latest;
+			const tsComponents = upstream.components?.typescript;
+			if (upstream.schemaVersion === 5 && typeof latest === "string" && tsComponents) {
+				const req = createRequire(path.join(projectDir, "package.json"));
+				let targetGitHead: string | undefined;
+				for (const pkgName of ["typescript", "@typescript/native"]) {
+					try {
+						const directPkgPath = path.join(
+							projectDir,
+							"node_modules",
+							...pkgName.split("/"),
+							"package.json",
+						);
+						const pkgPath = fs.existsSync(directPkgPath)
+							? directPkgPath
+							: req.resolve(`${pkgName}/package.json`);
+						const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+							readonly version?: string;
+							readonly gitHead?: string;
+						};
+						const major = Number((pkg.version ?? "").split(".")[0]);
+						if (major >= 7 && typeof pkg.gitHead === "string") {
+							targetGitHead = pkg.gitHead;
+							break;
+						}
+					} catch {
+						// Not installed at this level
+					}
+				}
+				if (targetGitHead) {
+					for (const [ver, comp] of Object.entries(tsComponents)) {
+						if (comp?.gitHead !== targetGitHead) continue;
+						const candidate =
+							ver === latest
+								? path.join(platformDir, "lib", `tsc${suffix}`)
+								: path.join(
+										platformDir,
+										"artifacts",
+										"typescript",
+										ver,
+										`tsc${suffix}`,
+									);
+						if (fs.existsSync(candidate)) return candidate;
+					}
+				}
+			}
+		}
+	} catch {
+		// Fall through to default lib/tsc
+	}
+	const defaultExe = path.join(platformDir, "lib", `tsc${suffix}`);
+	return fs.existsSync(defaultExe) ? defaultExe : undefined;
+}
+
+function tryResolveEffectTsgoInDir(dir: string, suffix: string): CompilerInfo | undefined {
+	const effectPlatPkg = effectTsgoPlatformPkgName();
+
+	// 1. Direct hoisted platform package in node_modules/@effect/tsgo-<platform>-<arch>
+	const directPlatDir = path.join(dir, "node_modules", ...effectPlatPkg.split("/"));
+	if (fs.existsSync(directPlatDir)) {
+		const exe = resolveEffectTsgoBinary(directPlatDir, dir, suffix);
+		if (exe) {
+			return {
+				name: "@effect/tsgo",
+				version: readPackageVersionNear(path.join(directPlatDir, "lib", `tsc${suffix}`)),
+				exePath: normalizeWinLongPath(fs.realpathSync(exe)),
+				source: "project",
+			};
+		}
+	}
+
+	// 2. pnpm / workspace layout via @effect/tsgo/package.json -> optional platform dep
+	try {
+		const req = createRequire(path.join(dir, "package.json"));
+		const effectPkgPath = req.resolve("@effect/tsgo/package.json");
+		const effectPkg = JSON.parse(fs.readFileSync(effectPkgPath, "utf8")) as {
+			readonly version?: string;
+		};
+		const effectReq = createRequire(effectPkgPath);
+		const platPkgPath = effectReq.resolve(`${effectPlatPkg}/package.json`);
+		const platDir = path.dirname(platPkgPath);
+		const exe = resolveEffectTsgoBinary(platDir, dir, suffix);
+		if (exe) {
+			return {
+				name: "@effect/tsgo",
+				version: effectPkg.version ?? readPackageVersionNear(exe),
+				exePath: normalizeWinLongPath(fs.realpathSync(exe)),
+				source: "project",
+			};
+		}
+	} catch {
+		// Not installed at this level
+	}
+	return undefined;
+}
+
 function tryResolveInDir(dir: string): CompilerInfo | undefined {
+	if (!fs.existsSync(path.join(dir, "node_modules"))) return undefined;
 	const suffix = exeSuffix();
+
+	// Prefer @effect/tsgo when installed in the target project so Effect-patched TS7 matches `effect-tsgo`
+	const effectTsgo = tryResolveEffectTsgoInDir(dir, suffix);
+	if (effectTsgo) return effectTsgo;
+
 	const directCandidates = [
 		{
 			name: "typescript",

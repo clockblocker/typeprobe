@@ -534,6 +534,19 @@ export const TraceLimitSummarySchema: Schema.Codec<TraceLimitSummary> = Schema.S
 	count: Schema.Number,
 });
 
+export interface TraceStragglerThread {
+	readonly tid: number;
+	readonly ms: number;
+	readonly fileCount: number;
+	readonly topFiles: readonly TraceFileHotspot[];
+}
+export const TraceStragglerThreadSchema: Schema.Codec<TraceStragglerThread> = Schema.Struct({
+	tid: Schema.Number,
+	ms: Schema.Number,
+	fileCount: Schema.Number,
+	topFiles: Schema.Array(TraceFileHotspotSchema),
+});
+
 export interface TraceOutput {
 	readonly compiler: CompilerInfo;
 	readonly project: string;
@@ -541,6 +554,8 @@ export interface TraceOutput {
 	readonly wallCheckMs: number;
 	readonly totalWallMs?: number;
 	readonly cpuCheckMs: number;
+	readonly checkerThreads?: number;
+	readonly stragglerThread?: TraceStragglerThread;
 	readonly totalFiles: number;
 	readonly totalHotspots: number;
 	readonly directories: readonly TraceDirectoryRollup[];
@@ -557,6 +572,8 @@ export const TraceOutputSchema: Schema.Codec<TraceOutput> = Schema.Struct({
 	wallCheckMs: Schema.Number,
 	totalWallMs: Schema.optionalKey(Schema.Number),
 	cpuCheckMs: Schema.Number,
+	checkerThreads: Schema.optionalKey(Schema.Number),
+	stragglerThread: Schema.optionalKey(TraceStragglerThreadSchema),
 	totalFiles: Schema.Number,
 	totalHotspots: Schema.Number,
 	directories: Schema.Array(TraceDirectoryRollupSchema),

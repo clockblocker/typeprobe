@@ -5,6 +5,7 @@ import path from "node:path";
 import { resolveTs7Executable } from "../core/ts7-exe.ts";
 import { parseTs7TraceEvents, type RawTraceEvent, runTs7Trace } from "../core/ts7-trace.ts";
 import { TimeoutError, TRACE_TIMEOUT_HINT } from "../errors.ts";
+import { renderTraceCompact } from "../format/render.ts";
 
 const repoRoot = path.resolve(import.meta.dir, "..", "..");
 
@@ -556,4 +557,158 @@ describe("runTs7Trace timing and timeout hint", () => {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	}, 20_000);
+
+	test("surfaces critical-path straggler checker thread on multi-thread traces and omits it on single-thread traces", () => {
+		const baseDir = path.resolve("/repo");
+		const fA = path.join(baseDir, "src", "a.ts");
+		const fB = path.join(baseDir, "src", "b.ts");
+		const fC = path.join(baseDir, "src", "c.ts");
+		const fD = path.join(baseDir, "src", "d.ts");
+
+		// Multi-thread: tid 1 = 90ms (a.ts 60ms + b.ts 30ms), tid 2 = 200ms (c.ts 150ms + d.ts 50ms)
+		const multiEvents: RawTraceEvent[] = [
+			{ pid: 1, tid: 1, ph: "B", name: "checkSourceFiles", ts: 0 },
+			{ pid: 1, tid: 1, ph: "B", name: "checkSourceFile", ts: 0, args: { path: fA } },
+			{ pid: 1, tid: 1, ph: "E", name: "checkSourceFile", ts: 60_000, args: { path: fA } },
+			{ pid: 1, tid: 1, ph: "B", name: "checkSourceFile", ts: 60_000, args: { path: fB } },
+			{ pid: 1, tid: 1, ph: "E", name: "checkSourceFile", ts: 90_000, args: { path: fB } },
+			{ pid: 1, tid: 2, ph: "B", name: "checkSourceFile", ts: 0, args: { path: fC } },
+			{ pid: 1, tid: 2, ph: "E", name: "checkSourceFile", ts: 150_000, args: { path: fC } },
+			{ pid: 1, tid: 2, ph: "B", name: "checkSourceFile", ts: 150_000, args: { path: fD } },
+			{ pid: 1, tid: 2, ph: "E", name: "checkSourceFile", ts: 200_000, args: { path: fD } },
+			{ pid: 1, tid: 1, ph: "E", name: "checkSourceFiles", ts: 200_000 },
+		];
+
+		const multi = parseTs7TraceEvents(multiEvents, {
+			baseDir,
+			groupDepth: 2,
+			top: 10,
+			minMs: 1,
+			readFile: () => undefined,
+		});
+		expect(multi.checkerThreads).toBe(2);
+		expect(multi.stragglerThread).toEqual({
+			tid: 2,
+			ms: 200,
+			fileCount: 2,
+			topFiles: [
+				{ file: "src/c.ts", ms: 150, percent: 75 },
+				{ file: "src/d.ts", ms: 50, percent: 25 },
+			],
+		});
+
+		const compact = renderTraceCompact({
+			compiler: {
+				name: "@effect/tsgo",
+				version: "0.67.1",
+				exePath: "tsc",
+				source: "project",
+			},
+			project: path.join(baseDir, "tsconfig.json"),
+			groupDepth: 2,
+			wallCheckMs: multi.wallCheckMs,
+			totalWallMs: 500,
+			cpuCheckMs: multi.cpuCheckMs,
+			checkerThreads: multi.checkerThreads,
+			stragglerThread: multi.stragglerThread,
+			totalFiles: multi.totalFiles,
+			totalHotspots: multi.totalHotspots,
+			directories: multi.directories,
+			files: multi.files,
+			hotspots: multi.hotspots,
+			limitEvents: multi.limitEvents,
+			passed: true,
+		});
+		expect(compact).toContain(
+			"## Critical-Path Checker Thread (tid 2: 200ms across 2 files | 2 checker threads)",
+		);
+		expect(compact).toContain("- src/c.ts: 150ms (75.0% of thread)");
+		expect(compact).toContain("--generateTrace adds ~2–4× instrumentation overhead");
+		expect(compact).toContain("tsc --noEmit --extendedDiagnostics");
+
+		// Single-thread: stragglerThread is omitted
+		const single = parseTs7TraceEvents(
+			[
+				{ pid: 1, tid: 1, ph: "B", name: "checkSourceFile", ts: 0, args: { path: fA } },
+				{
+					pid: 1,
+					tid: 1,
+					ph: "E",
+					name: "checkSourceFile",
+					ts: 40_000,
+					args: { path: fA },
+				},
+			],
+			{ baseDir, groupDepth: 2, top: 10, minMs: 1, readFile: () => undefined },
+		);
+		expect(single.checkerThreads).toBe(1);
+		expect(single.stragglerThread).toBeUndefined();
+	});
+
+	test("resolveTs7Executable resolves @effect/tsgo platform binary (matching upstream.json gitHead when present)", () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-effect-tsgo-"));
+		const suffix = process.platform === "win32" ? ".exe" : "";
+		const platPkg = `@effect/tsgo-${process.platform}-${process.arch}`;
+		const prevEnv = process.env.TYPEPROBE_TS_EXE;
+		delete process.env.TYPEPROBE_TS_EXE;
+		try {
+			const platDir = path.join(tmpDir, "node_modules", ...platPkg.split("/"));
+			fs.mkdirSync(path.join(platDir, "lib"), { recursive: true });
+			fs.mkdirSync(path.join(platDir, "artifacts", "typescript", "7.1.0-beta"), {
+				recursive: true,
+			});
+			fs.writeFileSync(
+				path.join(platDir, "package.json"),
+				JSON.stringify({ name: platPkg, version: "0.67.1" }),
+			);
+			const latestExe = path.join(platDir, "lib", `tsc${suffix}`);
+			const betaExe = path.join(
+				platDir,
+				"artifacts",
+				"typescript",
+				"7.1.0-beta",
+				`tsc${suffix}`,
+			);
+			fs.writeFileSync(latestExe, "stub-latest");
+			fs.writeFileSync(betaExe, "stub-beta");
+			fs.writeFileSync(
+				path.join(platDir, "lib", "upstream.json"),
+				JSON.stringify({
+					schemaVersion: 5,
+					tags: { typescript: { latest: "7.0.2", beta: "7.1.0-beta" } },
+					components: {
+						typescript: {
+							"7.0.2": { gitHead: "aaa111" },
+							"7.1.0-beta": { gitHead: "bbb222" },
+						},
+					},
+				}),
+			);
+
+			// 1. Without a sibling typescript package, resolves lib/tsc(.exe)
+			const subA = path.join(tmpDir, "subA");
+			fs.mkdirSync(subA, { recursive: true });
+			const resolvedDefault = resolveTs7Executable(subA);
+			expect(resolvedDefault.name).toBe("@effect/tsgo");
+			expect(resolvedDefault.version).toBe("0.67.1");
+			expect(resolvedDefault.source).toBe("project");
+			expect(resolvedDefault.exePath).toBe(fs.realpathSync(latestExe));
+
+			// 2. With a sibling typescript@7.1.0-beta matching gitHead bbb222, resolves artifacts/typescript/7.1.0-beta/tsc(.exe)
+			const tsDir = path.join(tmpDir, "node_modules", "typescript");
+			fs.mkdirSync(tsDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(tsDir, "package.json"),
+				JSON.stringify({ name: "typescript", version: "7.1.0-beta", gitHead: "bbb222" }),
+			);
+			const subB = path.join(tmpDir, "subB");
+			fs.mkdirSync(subB, { recursive: true });
+			const resolvedBeta = resolveTs7Executable(subB);
+			expect(resolvedBeta.name).toBe("@effect/tsgo");
+			expect(resolvedBeta.exePath).toBe(fs.realpathSync(betaExe));
+		} finally {
+			if (prevEnv !== undefined) process.env.TYPEPROBE_TS_EXE = prevEnv;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
 });

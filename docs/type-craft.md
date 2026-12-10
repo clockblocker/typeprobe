@@ -115,6 +115,8 @@ Stop optimizing once all three hold:
 
 Every importer pays `surface` cost while only the defining file pays `check` cost, so only tune `check` cost when it flags runaway recursion (`--max-check-instantiations`).
 
+Don't annotate unused or low-fan-in generated exports just to chase isolated `audit --cost` scores — explicit annotations turn lazy/skipped inference into eager structural assignability checks at definition time and can regress whole-project check cost. Always verify compile-time wins with uninstrumented `tsc --noEmit --extendedDiagnostics` wall time and instantiations.
+
 ## Verification Patterns
 
 ### 3-Layer Consumer Hover Probe

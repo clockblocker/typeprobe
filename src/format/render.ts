@@ -757,7 +757,25 @@ export function renderTraceCompact(
 	if (output.hint) {
 		topLines.push(`Hint: ${output.hint}`);
 	}
+	topLines.push(
+		"Note: --generateTrace adds ~2–4× instrumentation overhead; verify wall-time wins with uninstrumented `tsc --noEmit --extendedDiagnostics`.",
+	);
 	sections.push(topLines.join("\n"));
+
+	if (output.stragglerThread) {
+		const st = output.stragglerThread;
+		const threadCountNote =
+			output.checkerThreads && output.checkerThreads > 1
+				? ` | ${output.checkerThreads} checker threads`
+				: "";
+		const stLines = [
+			`## Critical-Path Checker Thread (tid ${st.tid}: ${fmtMs(st.ms)} across ${fmtNum(st.fileCount)} file${st.fileCount === 1 ? "" : "s"}${threadCountNote})`,
+		];
+		for (const f of st.topFiles) {
+			stLines.push(`- ${f.file}: ${fmtMs(f.ms)} (${f.percent.toFixed(1)}% of thread)`);
+		}
+		sections.push(stLines.join("\n"));
+	}
 
 	if (output.directories.length > 0) {
 		const dirLines = [`## Directories (depth ${output.groupDepth})`];

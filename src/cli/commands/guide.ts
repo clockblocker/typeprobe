@@ -36,7 +36,7 @@ const AGENT_GUIDE = `# typeprobe v5 — TypeScript 7 Type-Surface CLI
 - Keep public generic constraints clean — avoid \`unique symbol\` sentinel constraints or conditional dispatch; they break downstream \`<L extends SubUnion>\` assignability and can trigger \`TS2590\` or timeouts. Simplify immediately on \`TS2590\` or timeout.
 - **3-Layer Hover Probe**: verify refactors in one \`eval --readable --cost\` across (1) exported values/functions, (2) concrete type instantiations, and (3) concrete generic call sites.
 - **Miniature Compatibility Matrix**: before changing codegen or generic algebras, test a 3–4 route miniature + downstream generic callers + \`@ts-expect-error\` in \`eval --cost --readable\`.
-- **Stopping rule**: stop once readability issues = \`0\`, \`surface\` cost is \`<1k\` inst/module, and \`tsc --noEmit\` is fast.
+- **Stopping rule**: stop once readability issues = \`0\`, \`surface\` cost is \`<1k\` inst/module, and \`tsc --noEmit\` is fast. Don't annotate unused/low-fan-in generated exports just to chase isolated \`audit --cost\` scores (can regress whole-project check cost); always verify compile-time wins with uninstrumented \`tsc --noEmit --extendedDiagnostics\` wall time + instantiations.
 
 ## \`typeprobe/testing\`
 - Only import \`typeprobe/testing\` if \`typeprobe\` is already in \`package.json\` (never add a local \`file:\` dependency; use CLI otherwise).
@@ -79,7 +79,7 @@ test("public types stay readable and cheap", async () => {
   - \`AuditFile\`: \`{ file, configFile?, deduplicatedReExports?, totals: { symbols, issues, chars, nodes, maxDepth, maxUnion }, combinedCost?, checkCost?, checkBreakdown?: { own, imported, topImported }, symbols: AuditSymbol[] }\`
   - \`AuditSymbol\`: \`{ name, kind, exported, line, column, definedIn?, signature, returnType?, issues, metrics: { chars, nodes, depth, unionMembers, intersections }, cost? }\`
 - \`Typeprobe.evalCode(code, opts)\` -> \`{ passed, errorCount, diagnostics, symbols, surfaceCost?, checkCost?, compiler }\`
-- \`Typeprobe.trace(opts)\` -> \`{ wallCheckMs, totalWallMs?, cpuCheckMs, totalFiles, totalHotspots, directories, files, hotspots, limitEvents, project, groupDepth, hint?, passed, compiler }\`
+- \`Typeprobe.trace(opts)\` -> \`{ wallCheckMs, totalWallMs?, cpuCheckMs, checkerThreads?, stragglerThread?, totalFiles, totalHotspots, directories, files, hotspots, limitEvents, project, groupDepth, hint?, passed, compiler }\`
 - \`Typeprobe.completionsAtTargets(targets, opts)\` / \`evalCompletions(code, opts)\` -> \`{ passed, results: { file, line, column, completions: string[], entries, missing?: string[] }[], compiler }\`
 `;
 

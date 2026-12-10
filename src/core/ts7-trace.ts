@@ -453,7 +453,8 @@ export async function runTs7Trace(
 ): Promise<TraceOutput> {
 	const startedAt = performance.now();
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "typeprobe-trace-"));
-	const args = ["--noEmit"];
+	// Disable composite/incremental cache reuse so warm .tsbuildinfo files never produce a 0-file trace
+	const args = ["--noEmit", "--composite", "false", "--incremental", "false"];
 	if (options.projectFile) {
 		args.push("-p", options.projectFile);
 	}
@@ -527,7 +528,10 @@ export async function runTs7Trace(
 		});
 
 		const hint =
-			parsed.totalFiles === 0 ? readSolutionConfigHint(options.projectFile) : undefined;
+			parsed.totalFiles === 0
+				? (readSolutionConfigHint(options.projectFile) ??
+					"TS7 checked 0 source files — verify -p/--project points to a tsconfig.json with matching files/include entries.")
+				: undefined;
 		const passed =
 			options.maxCheckMs !== undefined ? parsed.wallCheckMs <= options.maxCheckMs : true;
 		const totalWallMs = Math.round((performance.now() - startedAt) * 10) / 10;

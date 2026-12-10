@@ -12,6 +12,7 @@ import {
 	DEFAULT_MAX_READABLE_CHARS,
 	DEFAULT_UTILITY_TYPES,
 	hasAnyLeak,
+	PRINTER_CAP_MIN_CHARS,
 	singleLine,
 	sortUnionMembers,
 	typeReadabilityIssues,
@@ -184,6 +185,32 @@ describe("typeReadabilityIssues", () => {
 		expect(typeReadabilityIssues("Readonly<User>")[0]!.rule).toBe("utility-type");
 	});
 
+	test("exempts Effect v4 ~effect/ nominal marker intersections while still flagging real fields and nested leaks", () => {
+		expect(
+			typeReadabilityIssues(
+				'class RpcScopeAuthorization extends ServiceClass.Shape<"t3/contracts/RpcScopeAuthorization", RpcMiddleware.RpcMiddleware<never, EnvironmentAuthorizationError, never>> & { readonly "~effect/rpc/RpcMiddleware": { readonly error: typeof EnvironmentAuthorizationError; readonly provides: never; readonly requires: never; }; }',
+			),
+		).toEqual([]);
+		expect(
+			typeReadabilityIssues(
+				'class EnvironmentAuthenticatedAuth extends Context.ServiceClass.Shape<"EnvironmentAuthenticatedAuth", HttpApiMiddleware.HttpApiMiddleware<EnvironmentAuthenticatedPrincipal, readonly [typeof Err], never>> & { readonly "~effect/http-api/HttpApiMiddleware": { readonly error: typeof Err; }; }',
+			),
+		).toEqual([]);
+
+		// Mixing a non-marker user property into the object literal is STILL flagged
+		const mixed = typeReadabilityIssues(
+			'ServiceClass.Shape<"X", Svc> & { readonly "~effect/rpc/RpcMiddleware": { readonly error: never; }; readonly extra: string; }',
+		);
+		expect(mixed.some((i) => i.rule === "object-intersection")).toBe(true);
+
+		// Nested readability leaks inside the marker payload are STILL caught
+		const nested = typeReadabilityIssues(
+			'ServiceClass.Shape<"X", Svc> & { readonly "~effect/rpc/RpcMiddleware": { readonly bad: Omit<User, "id">; }; }',
+		);
+		expect(nested).toHaveLength(1);
+		expect(nested[0]!.rule).toBe("utility-type");
+	});
+
 	test("flags object intersections while allowing string & {}, branded primitives, and allowlist", () => {
 		const issues = typeReadabilityIssues("User & { id: string; }");
 		expect(issues).toHaveLength(1);
@@ -302,6 +329,22 @@ describe("typeReadabilityIssues", () => {
 		expect(wallIssues.some((i) => i.rule === "oversized")).toBe(true);
 		expect(wallIssues.find((i) => i.rule === "oversized")?.message).toContain("hover wall");
 		expect(typeReadabilityIssues(hoverWall, { maxChars: 0 })).toEqual([]);
+
+		// Tail `any` inside a >=100 KB printed type is tagged as a likely TS7 printer-cap placeholder,
+		// while an early source-level `any` in the same huge type stays a normal `any-leak`
+		const padding = Array.from({ length: 4500 }, (_, i) => `readonly f${i}: string`).join("; ");
+		const printerCapType = `{ readonly earlyLeak: any; ${padding}; readonly tail: Schema.Struct<any>; }`;
+		expect(printerCapType.length).toBeGreaterThanOrEqual(PRINTER_CAP_MIN_CHARS);
+		const capAnyIssues = typeReadabilityIssues(printerCapType, {
+			noAny: true,
+			maxChars: 0,
+		}).filter((i) => i.rule === "any-leak");
+		expect(capAnyIssues).toHaveLength(2);
+		expect(capAnyIssues[0]!.printerCap).toBeUndefined();
+		expect(capAnyIssues[0]!.message).toContain("Printed type leaks `any`");
+		expect(capAnyIssues[1]!.printerCap).toBe(true);
+		expect(capAnyIssues[1]!.message).toContain("Likely TS7 printer-cap `any` placeholder");
+		expect(capAnyIssues[1]!.message).toContain("Schema.Struct<any>");
 		expect(DEFAULT_UTILITY_TYPES).toContain("Omit");
 	});
 

@@ -488,4 +488,72 @@ describe("runTs7Trace timing and timeout hint", () => {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	}, 20_000);
+
+	test("forces full check on composite/incremental tsconfigs even with a warm .tsbuildinfo and hints on 0-file configs", async () => {
+		const compiler = resolveTs7Executable(repoRoot);
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tp-trace-comp-"));
+		try {
+			const tsconfigPath = path.join(tmpDir, "tsconfig.json");
+			fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(
+				tsconfigPath,
+				JSON.stringify(
+					{
+						compilerOptions: {
+							composite: true,
+							incremental: true,
+							target: "ES2022",
+							module: "ESNext",
+							moduleResolution: "Bundler",
+							strict: true,
+							skipLibCheck: true,
+							outDir: "./dist",
+						},
+						include: ["src"],
+					},
+					null,
+					2,
+				),
+			);
+			fs.writeFileSync(
+				path.join(tmpDir, "src", "mod.ts"),
+				"export const answer: number = 42;\nexport function greet(name: string): string { return name; }\n",
+			);
+
+			// Warm up .tsbuildinfo so default incremental `tsc --noEmit` would skip checking
+			const warmup = Bun.spawnSync([compiler.exePath, "-p", tsconfigPath], {
+				cwd: tmpDir,
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(warmup.exitCode).toBe(0);
+
+			const result = await runTs7Trace(compiler, {
+				projectFile: tsconfigPath,
+				rootDir: tmpDir,
+				groupDepth: 2,
+				top: 10,
+				minMs: 0,
+				timeoutMs: 15_000,
+			});
+			expect(result.totalFiles).toBeGreaterThanOrEqual(1);
+			expect(result.files.some((f) => f.file.endsWith("mod.ts"))).toBe(true);
+
+			// Non-solution empty tsconfig reports a helpful 0-file hint
+			const emptyConfig = path.join(tmpDir, "tsconfig.empty.json");
+			fs.writeFileSync(emptyConfig, JSON.stringify({ files: [] }, null, 2));
+			const emptyResult = await runTs7Trace(compiler, {
+				projectFile: emptyConfig,
+				rootDir: tmpDir,
+				groupDepth: 2,
+				top: 10,
+				minMs: 0,
+				timeoutMs: 15_000,
+			});
+			expect(emptyResult.totalFiles).toBe(0);
+			expect(emptyResult.hint).toContain("checked 0 source files");
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}, 20_000);
 });

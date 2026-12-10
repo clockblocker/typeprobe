@@ -200,6 +200,12 @@ export const hoverCommand = Command.make(
 				(sum, r) => sum + (r.issues?.filter((i) => i.rule === "any-leak").length ?? 0),
 				0,
 			);
+			const printerCapAnyCount = output.results.reduce(
+				(sum, r) =>
+					sum +
+					(r.issues?.filter((i) => i.rule === "any-leak" && i.printerCap).length ?? 0),
+				0,
+			);
 			const gateFailures: string[] = [];
 			if (config.readable && readabilityIssueCount > 0) {
 				gateFailures.push(
@@ -207,8 +213,10 @@ export const hoverCommand = Command.make(
 				);
 			}
 			if (config.noAny && anyLeakCount > 0) {
+				const capNote =
+					printerCapAnyCount > 0 ? `, ${printerCapAnyCount} likely TS7 printer-cap` : "";
 				gateFailures.push(
-					`--no-any gate (${anyLeakCount} leak${anyLeakCount === 1 ? "" : "s"})`,
+					`--no-any gate (${anyLeakCount} leak${anyLeakCount === 1 ? "" : "s"}${capNote})`,
 				);
 			}
 

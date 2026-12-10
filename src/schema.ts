@@ -44,12 +44,14 @@ export interface ReadabilityIssue {
 	readonly text: string;
 	readonly offset: number;
 	readonly message: string;
+	readonly printerCap?: boolean;
 }
 export const ReadabilityIssueSchema: Schema.Codec<ReadabilityIssue> = Schema.Struct({
 	rule: ReadabilityRuleSchema,
 	text: Schema.String,
 	offset: Schema.Number,
 	message: Schema.String,
+	printerCap: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface TypeCost {

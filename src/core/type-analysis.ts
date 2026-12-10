@@ -36,6 +36,9 @@ export interface ReadabilityRules {
 }
 
 export const DEFAULT_MAX_READABLE_CHARS = 16_384;
+export const PRINTER_CAP_MIN_CHARS = 100_000;
+export const PRINTER_CAP_MIN_TOKENS = 60_000;
+const PRINTER_CAP_TAIL_TOKEN = 50_000;
 
 export const DEFAULT_UTILITY_TYPES: readonly string[] = [
 	"Omit",
@@ -519,6 +522,63 @@ function isPrimitiveBrandIntersection(
 		}
 	}
 	return primitiveCount === 1;
+}
+
+/**
+ * Match Effect v4 nominal marker-only object literals such as
+ * `{ readonly "~effect/rpc/RpcMiddleware": ... }` or
+ * `{ readonly "~effect/http-api/HttpApiMiddleware": ... }`.
+ */
+function isEffectMarkerObjectPart(tokens: readonly Token[], start: number, end: number): boolean {
+	const [s, e] = unwrapParens(tokens, start, end);
+	if (s + 2 >= e || tokens[s]!.kind !== SyntaxKind.OpenBraceToken) return false;
+	if (findMatchingClose(tokens, s) !== e - 1) return false;
+	const members = splitTopLevel(tokens, s + 1, e - 1, SyntaxKind.SemicolonToken).filter(
+		([mS, mE]) => mS < mE,
+	);
+	if (members.length === 0) return false;
+	return members.every(([mS, mE]) => {
+		let cur = mS;
+		if (tokens[cur]?.kind === SyntaxKind.ReadonlyKeyword) cur++;
+		const keyTok = tokens[cur];
+		if (
+			!keyTok ||
+			(keyTok.kind !== SyntaxKind.StringLiteral &&
+				keyTok.kind !== SyntaxKind.NoSubstitutionTemplateLiteral)
+		) {
+			return false;
+		}
+		const unquoted = keyTok.text.slice(1, -1);
+		if (!unquoted.startsWith("~effect/")) return false;
+		cur++;
+		if (tokens[cur]?.kind === SyntaxKind.QuestionToken) cur++;
+		return cur < mE && tokens[cur]!.kind === SyntaxKind.ColonToken;
+	});
+}
+
+/**
+ * Exempt Effect v4 service/middleware heritage intersections like
+ * `Context.ServiceClass.Shape<...> & { readonly "~effect/rpc/RpcMiddleware": ... }`
+ * where every non-empty object literal part contains only `"~effect/..."` marker keys.
+ * Nested leaks inside marker property values are still checked recursively.
+ */
+function isEffectMarkerIntersection(
+	tokens: readonly Token[],
+	parts: ReadonlyArray<readonly [number, number]>,
+): boolean {
+	if (parts.length < 2) return false;
+	let nonObjectBaseCount = 0;
+	let effectMarkerCount = 0;
+	for (const [pS, pE] of parts) {
+		if (isObjectLiteralPart(tokens, pS, pE)) {
+			if (!isNonEmptyObjectLiteral(tokens, pS, pE)) continue;
+			if (!isEffectMarkerObjectPart(tokens, pS, pE)) return false;
+			effectMarkerCount++;
+		} else {
+			nonObjectBaseCount++;
+		}
+	}
+	return nonObjectBaseCount >= 1 && effectMarkerCount >= 1;
 }
 
 function isEffectTaggedErrorIntersection(
@@ -1133,18 +1193,30 @@ export function typeReadabilityIssues(
 		ranges.some(([s, e]) => pos >= s && pos < e);
 
 	// 1. Utility types + explicit `any` leaks
+	const hitPrinterCapScale =
+		printed.length >= PRINTER_CAP_MIN_CHARS || tokens.length >= PRINTER_CAP_MIN_TOKENS;
 	for (let i = 0; i < tokens.length; i++) {
 		const tok = tokens[i]!;
 
 		if (noAny && tok.kind === SyntaxKind.AnyKeyword) {
 			const excerpt = formatAnyLeakExcerpt(printed, tokens, i);
+			const likelyPrinterCap =
+				hitPrinterCapScale &&
+				(tok.start >= printed.length * 0.85 || i >= PRINTER_CAP_TAIL_TOKEN);
+			const sizeStr = printed.length.toLocaleString("en-US");
+			const message = likelyPrinterCap
+				? excerpt
+					? `Likely TS7 printer-cap \`any\` placeholder in \`${excerpt}\` (printed type is ${sizeStr} chars — annotate boundary with a named type; verify before hunting source \`any\`).`
+					: `Likely TS7 printer-cap \`any\` placeholder (printed type is ${sizeStr} chars — annotate boundary with a named type; verify before hunting source \`any\`).`
+				: excerpt
+					? `Printed type leaks \`any\` in \`${excerpt}\`, weakening type safety.`
+					: "Printed type leaks `any`, weakening type safety.";
 			issues.push({
 				rule: "any-leak",
 				text: "any",
 				offset: tok.start,
-				message: excerpt
-					? `Printed type leaks \`any\` in \`${excerpt}\`, weakening type safety.`
-					: "Printed type leaks `any`, weakening type safety.",
+				message,
+				...(likelyPrinterCap ? { printerCap: true } : {}),
 			});
 		}
 
@@ -1192,6 +1264,7 @@ export function typeReadabilityIssues(
 				if (
 					parts.length >= 2 &&
 					!isEffectTaggedErrorIntersection(tokens, parts) &&
+					!isEffectMarkerIntersection(tokens, parts) &&
 					!isPrimitiveBrandIntersection(tokens, parts)
 				) {
 					const firstTok = tokens[cStart];

@@ -248,11 +248,12 @@ export async function runTs7ExtendedDiagnostics(
 		readonly file?: string;
 		readonly cwd: string;
 		readonly timeoutMs?: number;
+		readonly totalTimeoutMs?: number;
 	},
 ): Promise<ProjectCost> {
 	const args = ["--noEmit", "--extendedDiagnostics", "--checkers", "1"];
 	if (target.project) {
-		args.push("-p", target.project);
+		args.push("--composite", "false", "--incremental", "false", "-p", target.project);
 	} else if (target.file) {
 		args.push(
 			target.file,
@@ -292,11 +293,20 @@ export async function runTs7ExtendedDiagnostics(
 			target.timeoutMs > 0 &&
 			(e.killed || e.signal === "SIGKILL" || e.signal === "SIGTERM")
 		) {
-			const sec = Math.max(0.1, Math.round((target.timeoutMs / 1000) * 10) / 10);
+			const phaseSec = Math.max(0.1, Math.round((target.timeoutMs / 1000) * 10) / 10);
+			const totalSec =
+				target.totalTimeoutMs !== undefined && target.totalTimeoutMs > 0
+					? Math.max(phaseSec, Math.round((target.totalTimeoutMs / 1000) * 10) / 10)
+					: undefined;
+			const hasSharedBudget = totalSec !== undefined && totalSec > phaseSec + 0.5;
+			const reportedSec = hasSharedBudget ? totalSec : phaseSec;
+			const budgetNote = hasSharedBudget
+				? `${totalSec}s budget (${phaseSec}s left in --project-cost phase)`
+				: `${phaseSec}s during --project-cost`;
 			throw new TimeoutError({
 				operation: "TS7 --extendedDiagnostics",
-				timeoutSeconds: sec,
-				message: `Type-check timed out after ${sec}s during --project-cost — likely combinatorial/union explosion in project types.`,
+				timeoutSeconds: reportedSec,
+				message: `Type-check timed out after ${budgetNote} — likely combinatorial/union explosion in project types.`,
 				hint: DEFAULT_TIMEOUT_HINT,
 			});
 		}

@@ -7,6 +7,7 @@ declare const __TYPEPROBE_TS6_WORKER__: string | undefined;
 
 export interface CostMeasureOptions extends CostMeasureCoreOptions {
 	readonly timeoutMs?: number;
+	readonly totalTimeoutMs?: number;
 	readonly timeoutLabel?: string;
 	readonly timeoutHint?: string;
 }
@@ -145,16 +146,26 @@ export function createTs6CostSession(): Ts6CostSession {
 				const req = pending.get(id);
 				if (!req) return;
 				pending.delete(id);
-				const sec = Math.max(0.1, Math.round((timeoutMs / 1000) * 10) / 10);
+				const phaseSec = Math.max(0.1, Math.round((timeoutMs / 1000) * 10) / 10);
+				const totalMs = options?.totalTimeoutMs;
+				const totalSec =
+					totalMs !== undefined && totalMs > 0
+						? Math.max(phaseSec, Math.round((totalMs / 1000) * 10) / 10)
+						: undefined;
+				const hasSharedBudget = totalSec !== undefined && totalSec > phaseSec + 0.5;
+				const reportedSec = hasSharedBudget ? totalSec : phaseSec;
+				const budgetNote = hasSharedBudget
+					? `${totalSec}s budget (${phaseSec}s left in ${opLabel} phase)`
+					: `${phaseSec}s during ${opLabel}`;
 				const isCostScan = opLabel === "audit --cost" || opLabel === "hover --cost";
 				const hint =
 					options?.timeoutHint ?? (isCostScan ? COST_TIMEOUT_HINT : DEFAULT_TIMEOUT_HINT);
 				const message = isCostScan
-					? `Type-check timed out after ${sec}s during ${opLabel} (single-threaded TS6 cost engine).`
-					: `Type-check timed out after ${sec}s during ${opLabel} — likely combinatorial/union explosion in a candidate type.`;
+					? `Type-check timed out after ${budgetNote} (single-threaded TS6 cost engine).`
+					: `Type-check timed out after ${budgetNote} — likely combinatorial/union explosion in a candidate type.`;
 				const timeoutErr = new TimeoutError({
 					operation: opLabel,
-					timeoutSeconds: sec,
+					timeoutSeconds: reportedSec,
 					message,
 					hint,
 				});

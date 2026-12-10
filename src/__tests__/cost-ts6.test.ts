@@ -176,6 +176,28 @@ describe("TS6 cost engine (cache reuse, timeout hints, checkBreakdown)", () => {
 		const customErr = await expectTimeout("audit --cost", "Custom caller timeout hint.");
 		expect(customErr.hint).toBe("Custom caller timeout hint.");
 
+		// Shared budget: when totalTimeoutMs exceeds remaining phase timeoutMs, report total budget + phase time left
+		let sharedCaught: unknown;
+		try {
+			await measureTs6PositionCosts("__tp_timeout_shared__.ts", [{ line: 4, column: 13 }], {
+				isolated: true,
+				includeCombined: true,
+				includeCheck: true,
+				virtualFiles: { "__tp_timeout_shared__.ts": bomb },
+				timeoutMs: 400,
+				totalTimeoutMs: 180_000,
+				timeoutLabel: "audit --cost",
+			});
+		} catch (err) {
+			sharedCaught = err;
+		}
+		expect(sharedCaught).toBeInstanceOf(TimeoutError);
+		const sharedErr = sharedCaught as TimeoutError;
+		expect(sharedErr.timeoutSeconds).toBe(180);
+		expect(sharedErr.message).toContain("180s budget");
+		expect(sharedErr.message).toContain("0.4s left in audit --cost phase");
+		expect(sharedErr.hint).toBe(COST_TIMEOUT_HINT);
+
 		// Verify a subsequent worker request still succeeds cleanly
 		const ok = await measureTs6PositionCosts("__tp_ok__.ts", [{ line: 1, column: 14 }], {
 			isolated: true,

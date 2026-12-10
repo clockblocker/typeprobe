@@ -1564,6 +1564,7 @@ export function makeTypeprobeService(): {
 						{
 							project: options.project,
 							timeoutMs: deadline?.remainingMs(),
+							totalTimeoutMs: deadline?.timeoutMs,
 							timeoutLabel: "hover --cost",
 						},
 					);
@@ -1925,6 +1926,7 @@ export function makeTypeprobeService(): {
 									includeCheck: true,
 									includeCheckBreakdown: true,
 									timeoutMs: deadline?.remainingMs(),
+									totalTimeoutMs: deadline?.timeoutMs,
 									timeoutLabel: "audit --cost",
 								},
 							);
@@ -2075,6 +2077,7 @@ export function makeTypeprobeService(): {
 				file: firstSession.projectFile ? undefined : absFiles[0],
 				cwd: firstSession.root,
 				timeoutMs: deadline?.remainingMs(),
+				totalTimeoutMs: deadline?.timeoutMs,
 			});
 		}
 
@@ -3139,6 +3142,7 @@ export function makeTypeprobeService(): {
 								virtualFiles: { [evalFile]: code },
 								isolated,
 								timeoutMs: deadline?.remainingMs(),
+								totalTimeoutMs: deadline?.timeoutMs,
 								timeoutLabel: "eval --cost",
 							},
 						);
